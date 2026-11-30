@@ -66,7 +66,7 @@ runs:
           codeproof export "$CODEPROOF_REPORT" --format sarif --output "$CODEPROOF_REPORT_DIR"
         fi
     - if: ${{ always() && inputs.upload-sarif == 'true' }}
-      uses: github/codeql-action/upload-sarif@v3
+      uses: github/codeql-action/upload-sarif@v4
       with:
         sarif_file: ${{ inputs.path }}/.codeproof/reports/codeproof-report.sarif
     - if: always()
