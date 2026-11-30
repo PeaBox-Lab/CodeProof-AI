@@ -1,22 +1,74 @@
 name: CodeProof AI
-description: Evidence-backed Python repository verification
+description: Evidence-backed Python repository verification with annotations and SARIF
 inputs:
   path: {description: Repository path, required: false, default: .}
   fail-under: {description: Minimum score, required: false, default: "70"}
   jobs: {description: Concurrent check workers (1-8), required: false, default: "1"}
+  preset:
+    description: Optional preset (fast, balanced, strict, security)
+    required: false
+    default: ""
+  policy-pack:
+    description: Optional policy pack JSON file; overrides fail-under and preset
+    required: false
+    default: ""
+  format: {description: Report format (all, json, markdown, html, sarif), required: false, default: all}
+  annotations: {description: Emit GitHub annotations and a job summary, required: false, default: "true"}
+  upload-sarif: {description: Upload normalized findings to GitHub code scanning, required: false, default: "false"}
 runs:
   using: composite
   steps:
     - shell: bash
       env:
         CODEPROOF_ACTION_PATH: ${{ github.action_path }}
-      run: python -m pip install "${CODEPROOF_ACTION_PATH}[checkers]"
+      run: python -m pip install "${CODEPROOF_ACTION_PATH}[checkers]" -c "${CODEPROOF_ACTION_PATH}/requirements/ci.txt"
     - shell: bash
       env:
         CODEPROOF_TARGET: ${{ inputs.path }}
         CODEPROOF_THRESHOLD: ${{ inputs.fail-under }}
         CODEPROOF_JOBS: ${{ inputs.jobs }}
-      run: codeproof scan "$CODEPROOF_TARGET" --fail-under "$CODEPROOF_THRESHOLD" --jobs "$CODEPROOF_JOBS"
+        CODEPROOF_PRESET: ${{ inputs.preset }}
+        CODEPROOF_PACK: ${{ inputs.policy-pack }}
+        CODEPROOF_FORMAT: ${{ inputs.format }}
+      run: |
+        set -e
+        if [ -n "$CODEPROOF_PACK" ] && [ -n "$CODEPROOF_PRESET" ]; then
+          echo "policy-pack and preset are mutually exclusive" >&2
+          exit 2
+        fi
+        if [ -n "$CODEPROOF_PACK" ]; then
+          codeproof scan "$CODEPROOF_TARGET" --pack "$CODEPROOF_PACK" \
+            --jobs "$CODEPROOF_JOBS" --format "$CODEPROOF_FORMAT"
+        elif [ -n "$CODEPROOF_PRESET" ]; then
+          codeproof scan "$CODEPROOF_TARGET" --preset "$CODEPROOF_PRESET" \
+            --fail-under "$CODEPROOF_THRESHOLD" --jobs "$CODEPROOF_JOBS" \
+            --format "$CODEPROOF_FORMAT"
+        else
+          codeproof scan "$CODEPROOF_TARGET" \
+            --fail-under "$CODEPROOF_THRESHOLD" --jobs "$CODEPROOF_JOBS" \
+            --format "$CODEPROOF_FORMAT"
+        fi
+    - if: ${{ always() && inputs.annotations == 'true' }}
+      shell: bash
+      env:
+        CODEPROOF_REPORT: ${{ inputs.path }}/.codeproof/reports/codeproof-report.json
+      run: |
+        if [ -f "$CODEPROOF_REPORT" ]; then
+          codeproof annotate "$CODEPROOF_REPORT" --summary "$GITHUB_STEP_SUMMARY" --limit 50
+        fi
+    - if: ${{ always() && inputs.upload-sarif == 'true' }}
+      shell: bash
+      env:
+        CODEPROOF_REPORT: ${{ inputs.path }}/.codeproof/reports/codeproof-report.json
+        CODEPROOF_REPORT_DIR: ${{ inputs.path }}/.codeproof/reports
+      run: |
+        if [ -f "$CODEPROOF_REPORT" ]; then
+          codeproof export "$CODEPROOF_REPORT" --format sarif --output "$CODEPROOF_REPORT_DIR"
+        fi
+    - if: ${{ always() && inputs.upload-sarif == 'true' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.path }}/.codeproof/reports/codeproof-report.sarif
     - if: always()
       uses: actions/upload-artifact@v4
       with:

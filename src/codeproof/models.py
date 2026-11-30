@@ -34,8 +34,30 @@ class CheckResult(BaseModel):
     required: bool = False
 
 
-class ScanReport(BaseModel):
+class ScopedFinding(BaseModel):
+    tool: str
+    level: str
+    rule: str | None = None
+    path: str | None = None
+    line: int | None = None
+    message: str
+
+
+class ChangeReport(BaseModel):
+    """A focused view of findings on lines touched by a local git change."""
+
     schema_version: str = "1.0"
+    project: str
+    base: str | None = None
+    staged: bool = False
+    files_changed: list[str] = Field(default_factory=list)
+    findings: list[ScopedFinding] = Field(default_factory=list)
+    summary: dict[str, Any] = Field(default_factory=dict)
+    limitations: list[str] = Field(default_factory=list)
+
+
+class ScanReport(BaseModel):
+    schema_version: str = "1.1"
     project: str
     target: str
     generated_at: str
@@ -49,3 +71,36 @@ class ScanReport(BaseModel):
     source_revision: str | None = None
     tool_versions: dict[str, str] = Field(default_factory=dict)
     policy: dict[str, Any] | None = None
+    policy_pack: dict[str, Any] | None = None
+    severity_gate: str = "off"
+    severity_blocked: bool = False
+    blocking_findings: list[str] = Field(default_factory=list)
+
+
+class WorkspaceProjectReport(BaseModel):
+    """One project's saved evidence inside an aggregate workspace report."""
+
+    name: str
+    path: str
+    policy_source: str
+    weight: float
+    report: ScanReport
+
+
+class WorkspaceReport(BaseModel):
+    """Aggregate evidence across independently scanned projects."""
+
+    schema_version: str = "1.0"
+    kind: str = "codeproof-workspace"
+    root: str
+    generated_at: str
+    codeproof_version: str
+    score: float
+    grade: str
+    fail_under: float
+    policy_passed: bool
+    source_revision: str | None = None
+    projects: list[WorkspaceProjectReport] = Field(default_factory=list)
+    counts: dict[str, Any] = Field(default_factory=dict)
+    limitations: list[str] = Field(default_factory=list)
+    policy: dict[str, Any] = Field(default_factory=dict)

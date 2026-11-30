@@ -1,0 +1,32 @@
+{
+  "runs": 5,
+  "checks": 8,
+  "sleep_per_check_seconds": 0.02,
+  "note": "Simulated I/O-bound adapters; measures worker scheduling only",
+  "jobs": {
+    "1": {
+      "min": 0.2893,
+      "p50": 0.2909,
+      "max": 0.2978,
+      "speedup": 1.0
+    },
+    "2": {
+      "min": 0.1844,
+      "p50": 0.1939,
+      "max": 0.2523,
+      "speedup": 1.5
+    },
+    "4": {
+      "min": 0.2053,
+      "p50": 0.2292,
+      "max": 0.281,
+      "speedup": 1.27
+    },
+    "8": {
+      "min": 0.2206,
+      "p50": 0.2305,
+      "max": 0.258,
+      "speedup": 1.26
+    }
+  }
+}

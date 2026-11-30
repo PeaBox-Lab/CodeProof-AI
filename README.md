@@ -1,99 +1,223 @@
 # CodeProof AI
 
-Local-first Python CLI and reusable GitHub Action for verifying Python repositories. It runs deterministic checks, normalizes evidence, calculates a transparent confidence score, and exports JSON, Markdown, and HTML reports. It does not claim that code is correct.
+**Verify before you ship.** CodeProof turns real output from Python quality tools into a clear, shareable report — in your terminal, your browser, or your CI pipeline. No account. No hosted service. No claim that a passing score means correct code.
 
-## Features
-- Ruff, mypy, pytest, Bandit, Semgrep and import-smoke adapters
-- Weighted policy and required-tool gates
-- AST test-gap inventory and reviewable smoke-test generation
-- CI-friendly exit codes
-- GitHub composite Action
-- Local-first scanning
-- Modern local developer workspace (`codeproof serve`) with presets, durable history, findings search, comparison, tool readiness, and policy inspection
+> **Evidence over claims.** Every report shows what ran, what failed, what was skipped, and why.
 
-## Install
+## Start in 60 seconds
+
 ```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-# Linux/macOS: source .venv/bin/activate
 pip install -e ".[checkers]"
-codeproof scan .
+codeproof quickstart
 ```
 
-<!-- coderabbit-ai-generated:v1 -->
+That one command:
 
-<!-- coderabbit-ai-generated-section:v1:3b67dbb46462cc622268fbccfec224b9fadec6e62adcd31c971ddfbdf0fff3c1 -->
+1. creates a sensible `.codeproof.yml` from the **balanced** preset,
+2. tells you which optional tools are missing and how to install them,
+3. runs a scan, prints a readable summary and a short next-actions list, and writes reports to `.codeproof/reports/`.
+
+Prefer a different starting point?
+
+```bash
+codeproof quickstart --preset fast       # syntax + lint + types, no code execution
+codeproof quickstart --preset strict     # all checks + coverage, high-severity gates
+codeproof quickstart --preset security   # Bandit + Semgrep + dependency advisories
+```
+
+Already have a policy? `quickstart` uses it and does not overwrite it unless you pass `--force`.
+
+### Launch the local workspace (web or desktop)
+
+- **Windows:** double-click `start-windows.bat` (or `start-desktop-windows.bat` for desktop only).
+- **Linux/macOS:** run `chmod +x start-linux.sh` once, then `./start-linux.sh` (or `./start-desktop-linux.sh` for desktop only; `bash start-linux.sh` also works).
+
+The launcher asks **Web** or **Desktop**, then runs the same local engine and UI
+either way. Web opens **http://127.0.0.1:8765/** in your browser; Desktop opens
+the same URL in a native window via `codeproof desktop .` (needs the optional
+`.[desktop]` extra, installed on first desktop launch). Both modes share the same
+scans, history, policies, reports, accessibility controls and suggested commands.
+Nothing is hosted and no account is needed.
+
+Both launchers create a local `.venv`, install the package with checkers only on
+first run, and are idempotent. Press `Ctrl+C` in the terminal to stop the local
+server. Pass `--web` or `--desktop` to skip the question; other arguments are
+passed through, for example `./start-linux.sh --web --port 9000` (browser
+auto-open is skipped when custom options are used).
+
+Click the repository name in the left sidebar to **Change repository**. Type a
+local folder path (Desktop mode also has **Browse**), or paste a public HTTPS
+GitHub URL and explicitly allow the network clone. The workspace validates the
+local path, clones GitHub into a local sibling folder, switches to the new root,
+and opens a scan dialog after a clone. Each repository has its own history and
+policy. `codeproof serve .` still works unchanged; repeat `--repo-root PATH` to
+allow extra folders and use `--clones-dir PATH` to move cloned repositories.
+
+Suggested commands in **What to do next** are now shown in full, including a
+`cd` into the repository root. **Try here** opens a consent dialog and runs one
+allowlisted command locally in a bounded terminal panel; **Open terminal** in
+desktop mode puts the full command into a new terminal window for review before
+you run it. There are no automatic fixes.
+
+## Choose your workflow
+
+| Goal | Command | What you get |
+|---|---|---|
+| Pre-commit feedback | `codeproof scan . --preset fast` | Fast static checks, no test execution |
+| PR verification | `codeproof scan . --preset balanced --format all` | Score, gates, HTML/JSON/Markdown reports |
+| Release gate | `codeproof scan . --preset strict --format sarif` | Coverage-aware policy, severity gate, SARIF |
+| Security review | `codeproof scan . --preset security` | Bandit, Semgrep, dependency advisories |
+| Repeat scans on a large repo | `codeproof scan . --cache` | Reuses deterministic results; never caches network-backed checks |
+| Review only what changed | `codeproof changed .` | Findings on lines touched by a local git diff |
+| Turn a report into a to-do list | `codeproof next .codeproof/reports/codeproof-report.json` | Prioritized actions with evidence and copyable commands |
+| Get guided fix steps | `codeproof insights report.json --root .` | Evidence-cited steps and safe, review-only diff drafts |
+| Adopt a team policy | `codeproof policy --template team` | Commented template with rationale and review prompts |
+| Review an existing policy | `codeproof policy --diff-template team` | Actionable semantic diff, not a silent override |
+| Share evidence offline | `codeproof export report.json --format html` | Single HTML file with embedded data and optional baseline |
+| Explore visually | `codeproof serve .` | Local workspace with presets, next actions, runnable commands, history, findings, comparison |
+| Use a native window | `codeproof desktop .` | Same local workspace and features in a desktop window (optional `.[desktop]` extra) |
+| Work accessibly | `codeproof serve .` | Keyboard shortcuts, screen-reader labels, scrollable sidebar, contrast and locale controls |
+| Add a custom check | `codeproof plugins` | Inspect explicitly installed adapters, then opt in via policy or `--plugin` |
+| CI gate | Use the GitHub Action below | Annotations, job summary, artifacts, optional SARIF upload |
+
+Open **http://127.0.0.1:8765/** after `codeproof serve .`. Browser scans require explicit opt-ins for code execution and network access.
 
 ## Commands
 
 ```bash
-codeproof tools                         # supported checks and execution behavior
-codeproof doctor                        # availability and install guidance
-codeproof init                          # write a default policy
-codeproof inventory .                   # public symbols, not coverage
+codeproof doctor                          # tool readiness + install hints
+codeproof desktop .                       # same workspace in a native window
+codeproof serve . --repo-root ~/projects   # allow another local folder from the UI
+codeproof tools                           # built-in checks and behaviors
+codeproof plugins --json                  # installed third-party adapters
+codeproof init --preset balanced          # write a reviewable policy
+codeproof policy --preset strict          # show/export an effective policy
+codeproof pack create . --output team.json --name team
+codeproof pack verify team.json           # checksum integrity, not a signature
+codeproof scan . --pack team.json          # run the verified pack
+codeproof bundle create .codeproof/reports/codeproof-report.json --output review.json
+codeproof bundle verify review.json        # portable evidence, not a signature
+codeproof policy --migrate --json         # show legacy fields explicitly
+codeproof templates --json                # list reviewable policy templates
+codeproof policy --diff-template team     # review local policy vs a template
+codeproof scan . --checks ruff,pytest     # run an explicit subset
+codeproof scan . --plugin license --checks ruff,pytest,license
+codeproof projects . --json                # discover monorepo projects
+codeproof aggregate . --project api        # per-project scans + aggregate evidence
+codeproof scan . --cache --jobs 2         # opt in to cached runs and parallel workers
+python scripts/benchmark_workers.py        # measure worker speedups offline
+codeproof cache                           # inspect / clear the result cache
+codeproof export report.json --format sarif
+codeproof export report.json --format html --baseline old.json
+codeproof verify-viewer report.html --report report.json --baseline old.json
+python scripts/check_i18n.py               # validate UI catalog and a11y hooks
+codeproof compare before.json after.json   # new / resolved / moved findings
+codeproof changed . --json                 # findings on changed git lines
+codeproof next report.json --json          # deterministic, evidence-backed to-do list
+codeproof insights report.json --root .    # evidence-cited guidance + safe diff drafts
+codeproof history . --format csv           # export local run history
+codeproof annotate report.json --summary "$GITHUB_STEP_SUMMARY"
+codeproof inventory .                     # public symbols (not coverage)
 codeproof generate-tests . --output tests/generated
-codeproof scan . --format all --fail-under 70 --jobs 3
-codeproof scan . --config path/to/policy.yml --checks ruff,pytest,syntax
 ```
 
-Reports are stored under `.codeproof/reports/`. Open `codeproof-report.html` for offline search, status filters, and expandable evidence. JSON and Markdown remain available. Paths are positional; the earlier `--path` option is also supported. Exit codes: **0** policy passed, **1** policy failed, **2** invalid usage or configuration.
+Exit codes: **0** policy passed, **1** policy failed (or a viewer mismatch), **2** invalid usage or configuration. `aggregate` uses **0** aggregate pass, **1** aggregate fail and **2** invalid input. Inspection commands such as `next`, `insights`, `projects`, `changed`, `history`, `templates`, `pack verify` and `bundle verify` exit `0` on success and never gate a build. An invalid or tampered policy pack or evidence bundle exits `2`.
 
-### Policy and additional tools
+## Reports
 
-Partial policies overlay the six default checks; explicitly disable any you do not want. A selected or configured check cannot bypass a required tool gate. Remove a tool from `required_tools` only when intentionally changing the policy. For a quick execution-free syntax-only scan, use:
+`codeproof scan . --format all` writes to `.codeproof/reports/`:
+
+- `codeproof-report.html` — self-contained, searchable, offline report;
+- `codeproof-report.json` — machine-readable schema v1.1 with provenance;
+- `codeproof-report.md` — compact summary for PRs and changelogs.
+
+`--format sarif` writes `codeproof-report.sarif` for code-scanning consumers. Older JSON reports are migrated in memory by `export`, `compare`, and `annotate`. The HTML report is a single file with inline styles/scripts and an embedded JSON payload; `export --baseline old.json` adds an offline comparison, and `verify-viewer` checks the embedded data against the CLI engine. No external assets are required.
+
+Each report includes:
+
+- weighted score and grade, plus required-check gates;
+- normalized findings with file, line, rule, and raw tool output retained;
+- provenance: source revision, tool versions, effective policy, and optional policy-pack checksum metadata;
+- limitations, including unavailable checks, severity blockers and reused cached results;
+- a deterministic **What to do next** plan: severity and required gates first, then score impact and setup gaps, each item tied to saved evidence.
+
+`codeproof next report.json` prints that plan without running checks, changing files or inventing findings. `scan` and `quickstart` show a three-item summary automatically; pass `--no-next` to keep scripted output unchanged. The workspace shows the full command with the repository path; its **Try here** action runs a recomputed, allowlisted command only after explicit consent. See [docs/next-actions.md](docs/next-actions.md) for the contract and limits.
+
+`codeproof insights report.json --root .` adds step-by-step guidance with citations to the saved tool output. It is opt-in, deterministic and local-only: no model, network call or code execution. A small allowlist produces review-only diff drafts; CodeProof never applies them. See [docs/insights.md](docs/insights.md).
+
+For monorepos, `codeproof projects` discovers project markers and `codeproof aggregate` scans each project with its own policy before writing a workspace report. The aggregate score is a weighted average, but every project policy must pass — a strong package cannot average away a failed one. See [docs/monorepos.md](docs/monorepos.md).
+
+`codeproof bundle create REPORT.json` packages a report with optional review artifacts into one bounded JSON file; `bundle verify` checks its SHA-256 manifest. This is checksum integrity, **not a signature** — see [docs/evidence-bundles.md](docs/evidence-bundles.md).
+
+Subprocess output is capped (`max_output_bytes`, default 2 MB per stream) and timeouts terminate the whole child process tree. When output is limited, the report says so rather than silently dropping evidence.
+
+`codeproof changed` and `codeproof compare` focus that evidence on a diff or on the difference between two reports. Findings are matched by tool, rule, path and normalized message, so a moved line is not reported as a new issue. A changed-code view never overrides the full-repository score or policy gate. See [docs/baselines.md](docs/baselines.md) for the exact method and limits.
+
+## Policy in plain language
+
+`.codeproof.yml` is optional. If present, it overlays the built-in defaults:
 
 ```yaml
-# .codeproof.yml
-required_tools: []
+version: 1
+fail_under: 75
+required_tools: [ruff, pytest]
+severity_gate: high          # off | medium | high | critical
+cache_enabled: false         # opt in for repeated scans on large repos
+max_output_bytes: 2000000    # bounded capture per output stream
+jobs: 1                      # 1-8 workers; measure before increasing
+plugins: []                  # explicit installed adapter names, never repo code
 source_paths: [src]
+test_paths: [tests]
 checks:
-  syntax: {enabled: true, weight: 10}
+  ruff: {weight: 20}
+  pytest: {weight: 40}
+  coverage: {enabled: true, weight: 10, config: "80"}
+  semgrep: {config: p/python}
 ```
 
-```bash
-codeproof scan . --checks syntax
+- Weights are relative. Required checks must pass even at weight 0.
+- `severity_gate: high` blocks policy when a high/critical/error finding exists, even if the weighted score is otherwise fine.
+- Partial policies keep all defaults; explicitly disable checks you do not want.
+- Presets are run-time choices or generated files. They never secretly change an existing `.codeproof.yml`.
+- Policy packs freeze an effective policy with a SHA-256 checksum and provenance metadata. They are reviewable and verifiable locally, but **not signed** and not an identity guarantee. See [docs/policy-packs.md](docs/policy-packs.md).
+- `.codeproof-workspace.yml` lists monorepo projects, optional per-project policies and weights; the aggregate gate requires every selected project to pass. See [docs/monorepos.md](docs/monorepos.md).
+- Evidence bundles carry a saved report plus optional embedded artifacts with SHA-256 checksums. They are portable snapshots, **not signed** and not identity proofs. See [docs/evidence-bundles.md](docs/evidence-bundles.md).
+- Caching is opt-in. Keys include source/test content, policy, lockfiles, tool/Python/CodeProof versions; `pip-audit` and `semgrep` always run fresh. See [docs/performance.md](docs/performance.md) for measured baselines and worker speedups.
+- Plugins are opt-in installed adapters listed in `plugins:`. Repository code is never auto-loaded, and custom checks emit the same evidence model as built-ins. See [docs/extensions.md](docs/extensions.md) and [`examples/plugins`](examples/plugins).
+
+## GitHub Action
+
+```yaml
+- uses: PeaBox-Lab/CodeProof-AI@v1.6.0
+  with:
+    preset: balanced
+    # policy-pack: .github/codeproof-policy.json  # optional; excludes preset
+    annotations: "true"
+    upload-sarif: "true"
 ```
 
-To add dependency auditing, install `pip install 'codeproof-ai[audit]'`, provide a root `requirements.txt`, and add `pip-audit: {enabled: true, weight: 15}` under `checks`. This opt-in tool queries vulnerability services and may invoke package tooling while resolving dependencies. Unsupported manifests are reported unavailable; the developer environment is never audited as a fallback.
+The action installs checkers, runs the same engine, emits `::error`/`::warning` annotations, writes a job summary, uploads report artifacts, and optionally uploads SARIF. SARIF upload needs `permissions: security-events: write`. The optional `policy-pack` input runs a verified pack; it is mutually exclusive with `preset` and uses the pack threshold instead of `fail-under`. The scan step exits 1 when policy fails.
 
-`jobs: 1` (default) runs serially; `--jobs 2` through `--jobs 8` allow concurrency. Tests and imports can share resources, so choose concurrency to suit the repository. Invalid thresholds, negative/nonfinite weights, unknown tools, and unknown policy keys are rejected.
+## Product boundaries
 
-Generated tests check symbol exposure and execute imports; review them before running. Existing files are preserved unless `--force` is passed. See the [audit and prioritized roadmap](docs/roadmap.md) for delivered changes, compatibility notes, and follow-up work.
+CodeProof is a **Python verification workspace**. It does not prove correctness, measure coverage itself, write application code, offer AI chat, certify compliance, or run a hosted multi-tenant service. It can ingest an existing `coverage.xml`, and generated tests check symbol exposure only — review them before running.
 
-<!-- /coderabbit-ai-generated:v1 -->
+See [PRODUCT.md](PRODUCT.md) for usecases and USP, [docs/audit.md](docs/audit.md) for the codebase audit, [docs/performance.md](docs/performance.md) for measured scale baselines, [docs/baselines.md](docs/baselines.md) for changed-code review, [docs/team-workflows.md](docs/team-workflows.md) for policies and shareable reports, [docs/accessibility.md](docs/accessibility.md) for keyboard, screen-reader and locale support, [docs/extensions.md](docs/extensions.md) for custom adapters and workers, [docs/compatibility.md](docs/compatibility.md) for supported versions and dependency updates, [docs/next-actions.md](docs/next-actions.md) for the action-plan contract, [docs/insights.md](docs/insights.md) for guided fix steps, [docs/policy-packs.md](docs/policy-packs.md) for verifiable policies, [docs/monorepos.md](docs/monorepos.md) for aggregate evidence, [docs/evidence-bundles.md](docs/evidence-bundles.md) for portable evidence, [docs/roadmap.md](docs/roadmap.md) for delivery history, and [ROADMAP.md](ROADMAP.md) for the next 10 releases.
 
-<!-- coderabbit-ai-generated:v1 -->
+## Security and trust
 
-<!-- coderabbit-ai-generated-section:v1:92fa63fb64ba1e1531e19feb0d45a9570a922b4234965c93f86f078af595fe02 -->
-
-## Developer workspace
-
-```bash
-codeproof serve .
-# Open http://127.0.0.1:8765/
-```
-
-Run scans from a responsive browser workspace with four presets, durable history, searchable findings, report comparison, tool readiness and policy inspection. Export JSON, Markdown, HTML or SARIF. Required policy gates remain active. Browser scans require opt-in for code execution and network checks. History keeps the latest 50 runs locally.
-
-```bash
-codeproof scan . --format sarif
-```
-
-Read the [workspace guide and use cases](docs/developer-workspace.md) for setup, workflows, storage and deployment boundaries. This is a local single-user workspace. Reports are stored under `.codeproof/reports/`.
-
-## Confidence model
-
-<!-- /coderabbit-ai-generated:v1 -->
-The score is the weighted percentage of included checks that pass. Missing required tools fail policy. Missing optional tools are marked unavailable and excluded from the denominator. A passing report is evidence that configured checks passed, not proof of correctness.
-
-## Security
-pytest and import checks execute repository code. Scan untrusted repositories only in an isolated container or ephemeral runner. Semgrep `auto` can retrieve rules; use a local rules directory for offline operation.
+`pytest` and `import` checks execute repository code. mypy plugins and dependency resolution can also execute code. Scan untrusted repositories only in an isolated container or ephemeral runner. Semgrep `auto` and pip-audit use the network; use a local Semgrep rules directory for offline operation. The local workspace binds to loopback by default and requires a per-session token for scans and local command runs. **Try here** accepts only a run/action/command index, recomputes the command from the saved report, checks an executable allowlist, caps output at 20 KB and 60 seconds, and cancels the child process tree on timeout. It still runs with your user permissions and may execute repository or package code or install packages; the consent dialog names those risks. Only use it on repositories you trust. Desktop **Open terminal** only displays the reviewed command in a new window. Repository switching requires the same token, constrains local paths to configured roots, and clones only public HTTPS GitHub URLs with bounded output/time and no shell or credential prompt. Cloned code is untrusted until you review and scan it. Installing a plugin grants it the privileges of the CodeProof process; review third-party adapters before adding their entry points to a policy.
 
 ## Development
+
 ```bash
 pip install -e ".[dev]"
 pytest
+ruff check src tests scripts examples
+mypy src/codeproof
+python scripts/check_packaging.py
 ```
 
 ## License
+
 MIT

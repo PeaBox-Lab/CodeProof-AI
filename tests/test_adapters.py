@@ -1,6 +1,7 @@
 import subprocess
 
 from codeproof.adapters import imports, parse_findings, run, syntax
+from codeproof.process import BoundedRun
 
 
 def test_syntax_does_not_execute_or_write_bytecode(tmp_path):
@@ -31,7 +32,7 @@ def test_import_timeout_is_a_result(monkeypatch, tmp_path):
     def timeout(*args, **kwargs):
         raise subprocess.TimeoutExpired(args[0], 1)
 
-    monkeypatch.setattr(subprocess, "run", timeout)
+    monkeypatch.setattr("codeproof.adapters.run_bounded", timeout)
     assert imports(tmp_path, ["."], 1).status == "error"
 
 
@@ -42,7 +43,7 @@ def test_subprocess_timeout_and_launch_failure(monkeypatch, tmp_path):
         def fail(*args, error=error, **kwargs):
             raise error
 
-        monkeypatch.setattr(subprocess, "run", fail)
+        monkeypatch.setattr("codeproof.adapters.run_bounded", fail)
         assert run("ruff", tmp_path, None, 1, ["."], ["tests"]).status == "error"
 
 
@@ -52,9 +53,8 @@ def test_findings_parsed_before_raw_truncation_and_stderr(monkeypatch, tmp_path)
         '[{"message":"unused","filename":"app.py","location":{"row":3},"code":"F401"}]'
     )
     monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda *a, **k: subprocess.CompletedProcess(a[0], 1, payload, "diagnostic"),
+        "codeproof.adapters.run_bounded",
+        lambda *a, **k: BoundedRun(payload, "diagnostic", 1),
     )
     result = run("ruff", tmp_path, None, 1, ["."], ["tests"])
     assert result.findings[0].rule == "F401"

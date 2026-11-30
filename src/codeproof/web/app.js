@@ -1,48 +1,827 @@
 'use strict';
+
 const $ = selector => document.querySelector(selector);
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
-const state = {meta:null,runs:[],report:null,selected:null,profile:'quality',page:0,findings:[],cache:new Map(),compareTouched:false};
-const pages = {overview:['Repository overview','Your code quality, security, and test evidence. In one place.'],history:['Scan history','Track your progress. Compare the evidence behind every release.'],tools:['Developer tools','A connected toolchain for cleaner, safer Python code.'],policy:['Quality policy','Make your quality expectations explicit and repeatable.'],guides:['Use cases & guides','Put verification to work throughout your development cycle.']};
-const date = value => new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(value));
-const badge = value => `<span class="badge ${escapeHTML(value)}">${escapeHTML(value)}</span>`;
-function error(message){$('#error').textContent=message;$('#error').hidden=!message;}
-function guard(fn){return async (...args)=>{try{await fn(...args);}catch(exc){error(exc.message);}};}
-async function api(path,options={}){const response=await fetch(path,options);const data=await response.json();if(!response.ok)throw Error(data.error||'Request failed. Please try again.');return data;}
-function navigate(){const page=location.hash.slice(1) in pages?location.hash.slice(1):'overview';for(const id of Object.keys(pages))$(`#page-${id}`).hidden=id!==page;document.querySelectorAll('[data-page]').forEach(link=>{link.classList.toggle('active',link.dataset.page===page);if(link.dataset.page===page)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');});$('#page-title').textContent=pages[page][0];$('#page-description').textContent=pages[page][1];$('#breadcrumb').textContent=page==='overview'?'Overview':pages[page][0];}
-async function getReport(id){if(!state.cache.has(id)){if(state.cache.size>=50)state.cache.delete(state.cache.keys().next().value);state.cache.set(id,await api(`/api/runs/${id}`));}return state.cache.get(id);}
-async function refresh(){state.runs=await api('/api/runs');const running=state.runs.some(run=>run.status==='running');$('#activity').hidden=!running;$('#new-scan').disabled=running;$('#hero-scan').disabled=running;$('#run-count').textContent=state.runs.length;let selected=state.runs.find(run=>run.id===state.selected);if(!selected){selected=state.runs.find(run=>run.status==='complete');state.selected=selected?.id||null;}state.report=selected?.status==='complete'?await getReport(selected.id):null;renderOverview();renderHistory();}
-function renderOverview(){const report=state.report;const count=report?report.results.filter(check=>check.status==='passed').length:0;const findings=report?report.results.flatMap(check=>check.findings.map(finding=>({...finding,tool:check.name}))):[];state.findings=findings;$('#snapshot-label').textContent=report?`Updated ${date(report.generated_at)}`:'Ready when you are';const required=report?.results.filter(check=>check.required).length||0;const values=[['Confidence score',report?`${report.score}<small> / 100</small>`:'—',report?`Grade ${report.grade} · threshold ${report.fail_under}`:'Weighted checks, transparent evidence','◉'],['Checks passed',report?`${count}<small> / ${report.results.length}</small>`:'—',report?`${required} required policy checks`:'Your results will appear here','✓'],['Findings',report?String(findings.length):'—',report?'Across normalized tool output':'Searchable, file-level evidence','◇'],['Policy result',report?`<span class="${report.policy_passed?'good':'bad'}">${report.policy_passed?'Passed':'Failed'}</span>`:'—',report?'Score and required tool gates':'A clear release signal','⚑']];$('#metrics').innerHTML=values.map(([label,value,foot,icon])=>`<div class="metric"><div class="metric-top"><span>${escapeHTML(label)}</span><span class="metric-icon">${icon}</span></div><div class="metric-value">${value}</div><div class="metric-foot">${escapeHTML(foot)}</div></div>`).join('');renderTrend();$('#tool-preview').innerHTML=state.meta.tools.filter(tool=>['ruff','mypy','pytest'].includes(tool.id)).map(tool=>`<div class="tool-row"><span class="tool-letter">${escapeHTML(tool.id[0].toUpperCase())}</span><strong>${escapeHTML(tool.id)}</strong><span class="tool-status ${tool.available?'good':'warn'}">${tool.available?'● Available':'○ Not installed'}</span></div>`).join('');$('#results-description').textContent=report?`${state.meta.profiles[state.runs.find(run=>run.id===state.selected)?.profile]?.label||'Scan'} · ${date(report.generated_at)}`:'Run a scan to start building your verification history.';$('#exports').innerHTML=report?['json','html','markdown','sarif'].map(format=>`<a href="/api/runs/${state.selected}/${format}">${format.toUpperCase()} ↓</a>`).join(''):'';$('#check-results').innerHTML=report?report.results.map((check,index)=>`<div class="check-row"><span class="check-name">${escapeHTML(check.name)}</span>${badge(check.status)}<span class="check-summary">${escapeHTML(check.summary)}</span><span class="check-required">${check.required?'Required':'Optional'} · ${check.duration_seconds.toFixed(2)}s</span><button class="evidence-button" data-evidence="${index}">Evidence ↗</button></div>`).join(''):'<div class="empty"><strong>Your first scan is a fresh start.</strong>Choose a preset to check this repository and create a report.</div>';const savedTool=$('#finding-tool').value;$('#finding-tool').innerHTML='<option value="">All tools</option>'+[...new Set(findings.map(finding=>finding.tool))].map(tool=>`<option>${escapeHTML(tool)}</option>`).join('');if([...$('#finding-tool').options].some(option=>option.value===savedTool))$('#finding-tool').value=savedTool;$('#finding-count').textContent=`${findings.length} findings`;renderFindings();document.querySelectorAll('[data-evidence]').forEach(button=>button.onclick=()=>showEvidence(Number(button.dataset.evidence)));}
-function renderTrend(){const runs=state.runs.filter(run=>run.status==='complete').slice(0,12).reverse();if(!runs.length){$('#trend').innerHTML='<div class="empty"><strong>Your progress, made visible.</strong>Completed scans will build your quality trend.</div>';return;}const points=runs.map((run,index)=>[runs.length===1?250:20+index*460/(runs.length-1),100-run.score*.8]);const line=points.map(point=>point.join(',')).join(' ');$('#trend').innerHTML=`<svg viewBox="0 0 500 120" role="img" aria-label="Confidence score trend for ${runs.length} completed scans"><path class="chart-grid" d="M10 20H490 M10 60H490 M10 100H490"/><polygon class="chart-area" points="${points[0][0]},105 ${line} ${points.at(-1)[0]},105"/><polyline class="chart-line" points="${line}"/>${points.map((point,index)=>`<circle class="chart-dot" cx="${point[0]}" cy="${point[1]}" r="4"><title>${escapeHTML(date(runs[index].created))}: ${runs[index].score}/100</title></circle>`).join('')}</svg><div class="trend-labels"><span>${escapeHTML(date(runs[0].created))}</span><span>Latest ${runs.at(-1).score}/100</span></div>`;}
-function renderFindings(){const query=$('#finding-search').value.toLowerCase();const tool=$('#finding-tool').value;const severity=$('#finding-severity').value;const filtered=state.findings.filter(finding=>(!tool||finding.tool===tool)&&(!severity||finding.level===severity)&&`${finding.message} ${finding.rule} ${finding.path} ${finding.tool}`.toLowerCase().includes(query));const maxPage=Math.max(0,Math.ceil(filtered.length/25)-1);state.page=Math.min(state.page,maxPage);const slice=filtered.slice(state.page*25,(state.page+1)*25);$('#findings').innerHTML=slice.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Results table"><table><thead><tr><th>SEVERITY</th><th>FINDING / LOCATION</th><th>TOOL</th></tr></thead><tbody>${slice.map(finding=>`<tr><td><span class="severity ${['error','high','critical','low','info'].includes(finding.level)?finding.level:''}">${escapeHTML(finding.level)}</span></td><td class="finding-message"><strong>${escapeHTML(finding.message)}</strong><small>${escapeHTML(finding.rule||'Finding')} · ${escapeHTML(finding.path||'No location')}${finding.line?':'+finding.line:''}</small></td><td>${escapeHTML(finding.tool)}</td></tr>`).join('')}</tbody></table></div>`:`<div class="empty"><strong>${state.report?'No matching findings.':'Your findings will appear here.'}</strong>${state.report?'Some tools provide raw output only. Open check evidence for full diagnostics.':'Run a scan to explore check results and tool evidence.'}</div>`;$('#finding-summary').textContent=`${filtered.length?state.page*25+1:0}–${Math.min((state.page+1)*25,filtered.length)} of ${filtered.length} findings`;$('#prev').disabled=state.page===0;$('#next').disabled=state.page>=maxPage;}
-function showEvidence(index){const check=state.report.results[index];$('#evidence-title').textContent=`${check.name} evidence`;$('#evidence').innerHTML=`${badge(check.status)}<p>${escapeHTML(check.summary)}</p><p class="muted">Weight ${check.weight} · ${check.required?'Required policy gate':'Optional check'}</p>${check.findings.length?`<h3>Normalized findings</h3><ul>${check.findings.map(finding=>`<li><strong>${escapeHTML(finding.rule||finding.level)}</strong> · ${escapeHTML(finding.path||'No location')}<p>${escapeHTML(finding.message)}</p></li>`).join('')}</ul>`:''}${check.command.length?`<h3>Command arguments</h3><pre tabindex="0">${escapeHTML(JSON.stringify(check.command,null,2))}</pre>`:''}${check.raw_output?`<h3>Raw tool output</h3><pre tabindex="0">${escapeHTML(check.raw_output)}</pre>`:''}<h3>Evidence</h3><pre tabindex="0">${escapeHTML(JSON.stringify(check.evidence,null,2))}</pre>`;$('#evidence-dialog').showModal();}
-function renderHistory(){$('#history').innerHTML=state.runs.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Results table"><table><thead><tr><th>RUN</th><th>PRESET</th><th>STATUS</th><th>SCORE</th><th>POLICY</th><th></th></tr></thead><tbody>${state.runs.map(run=>`<tr><td><strong>${escapeHTML(date(run.created))}</strong><br><small>${run.id.slice(0,8)}</small>${run.error?`<p class="bad">${escapeHTML(run.error)}</p>`:''}</td><td>${escapeHTML(state.meta.profiles[run.profile]?.label||run.profile)}</td><td>${badge(run.status)}</td><td>${run.score??'—'}</td><td>${run.policy_passed===null?'—':badge(run.policy_passed?'passed':'failed')}</td><td>${run.status==='complete'?`<button class="evidence-button" data-run="${run.id}">Open report ↗</button>`:''}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty"><strong>A clean slate for better engineering.</strong>Run your first scan to create a durable local history.</div>';document.querySelectorAll('[data-run]').forEach(button=>button.onclick=guard(async()=>{state.selected=button.dataset.run;await refresh();location.hash='overview';}));const complete=state.runs.filter(run=>run.status==='complete');for(const id of ['baseline','current']){const old=$(`#${id}`).value;$(`#${id}`).innerHTML=complete.map(run=>`<option value="${run.id}">${escapeHTML(date(run.created))} · ${run.score}/100 · ${run.id.slice(0,6)}</option>`).join('');if(state.compareTouched&&complete.some(run=>run.id===old))$(`#${id}`).value=old;else $(`#${id}`).value=complete[id==='baseline'?Math.min(1,complete.length-1):0]?.id||'';}$('#compare').disabled=complete.length<2;}
-function renderTools(){$('#tools').innerHTML=state.meta.tools.map(tool=>`<article class="tool-card"><div class="tool-card-top"><span class="mini-icon">${escapeHTML(tool.id[0].toUpperCase())}</span><h3>${escapeHTML(tool.id)}</h3>${badge(tool.available?'passed':'unavailable')}</div><strong>${escapeHTML(tool.label)}</strong><p>${escapeHTML(tool.description)}</p><code>${escapeHTML(tool.available?'Ready to use in a scan preset':tool.install)}</code></article>`).join('');const commands=['codeproof scan . --jobs 3','codeproof scan . --format sarif','codeproof inventory .','codeproof generate-tests . --output tests/generated'];$('#commands').innerHTML=commands.map((command,index)=>`<div class="command"><code>${escapeHTML(command)}</code><button class="secondary small" data-copy="${index}">Copy</button></div>`).join('');document.querySelectorAll('[data-copy]').forEach(button=>button.onclick=guard(async()=>{if(!navigator.clipboard){button.textContent='Select text to copy';return;}await navigator.clipboard.writeText(commands[Number(button.dataset.copy)]);button.textContent='Copied ✓';}));const cfg=state.meta.policy;$('#policy-yaml').textContent=state.meta.policy_yaml;$('#policy-facts').innerHTML=[['Minimum score',`${cfg.fail_under} / 100`],['Required tools',cfg.required_tools.join(', ')||'None'],['Tool timeout',`${cfg.timeout_seconds} seconds`],['Configured workers',cfg.jobs]].map(([label,value])=>`<div class="policy-fact"><span>${escapeHTML(label)}</span><strong>${escapeHTML(value)}</strong></div>`).join('');const guides=[['Pre-commit confidence','Catch syntax, lint, and type issues early. Required policy checks are always included.','quick','Explore fast feedback'],['Pull-request verification','Run a repeatable code quality gate and export the evidence alongside your review.','quality','Run a quality scan'],['Security triage','Inspect security patterns and dependency advisories. Review unavailable tools and network requirements.','security','Review security'],['Release readiness','Apply the repository policy, compare the latest runs, and share a portable release snapshot.','policy','Verify a release']];$('#guides').innerHTML=guides.map(([title,description,profile,action],index)=>`<article class="guide-card"><span class="guide-number">0${index+1}</span><h3>${title}</h3><p>${description}</p><button class="text-link" data-guide="${profile}">${action} →</button></article>`).join('');document.querySelectorAll('[data-guide]').forEach(button=>button.onclick=()=>openScan(button.dataset.guide));$('#profiles').innerHTML=Object.entries(state.meta.profiles).map(([key,profile])=>`<label class="profile"><input type="radio" name="profile" value="${key}" ${key===state.profile?'checked':''}><strong>${escapeHTML(profile.label)}</strong><p>${escapeHTML(profile.description)}</p></label>`).join('');document.querySelectorAll('[name="profile"]').forEach(radio=>radio.onchange=()=>{state.profile=radio.value;updateScope();});$('#threshold').value=cfg.fail_under;$('#jobs').innerHTML=Array.from({length:8},(_,index)=>`<option>${index+1}</option>`).join('');$('#jobs').value=String(cfg.jobs);updateScope();}
-function updateScope(){const profile=state.meta.profiles[state.profile];$('#scan-tools').textContent=profile.tools.join(' · ')||'No enabled checks';$('#execution-label').hidden=!profile.execution;$('#network-label').hidden=!profile.network;$('#allow-execution').checked=false;$('#allow-network').checked=false;}
-function openScan(profile='quality'){if(!state.meta)return;state.profile=profile;document.querySelector(`[name="profile"][value="${profile}"]`).checked=true;updateScope();$('#scan-error').hidden=true;$('#scan-dialog').showModal();}
-$('#new-scan').onclick=()=>openScan();$('#hero-scan').onclick=()=>openScan();$('#about').onclick=()=>{location.hash='guides';};window.addEventListener('hashchange',navigate);document.querySelectorAll('[data-close]').forEach(button=>button.onclick=()=>document.getElementById(button.dataset.close).close());for(const id of ['finding-search','finding-tool','finding-severity'])$(`#${id}`).addEventListener(id==='finding-search'?'input':'change',()=>{state.page=0;renderFindings();});$('#prev').onclick=()=>{state.page--;renderFindings();};$('#next').onclick=()=>{state.page++;renderFindings();};$('#refresh').onclick=guard(refresh);
-$('#scan-form').onsubmit=async event=>{event.preventDefault();$('#submit-scan').disabled=true;$('#scan-error').hidden=true;try{const result=await api('/api/scan',{method:'POST',headers:{'Content-Type':'application/json','X-CodeProof-Token':state.meta.token},body:JSON.stringify({profile:state.profile,fail_under:Number($('#threshold').value),jobs:Number($('#jobs').value),allow_execution:$('#allow-execution').checked,allow_network:$('#allow-network').checked})});state.selected=result.id;state.page=0;$('#scan-dialog').close();location.hash='overview';error('');await refresh();}catch(exc){$('#scan-error').textContent=exc.message;$('#scan-error').hidden=false;}finally{$('#submit-scan').disabled=false;}};
-for(const id of ['baseline','current'])$(`#${id}`).onchange=()=>{state.compareTouched=true;$('#comparison').textContent='Choose Compare runs to update the comparison.';};
-$('#compare').onclick=guard(async()=>{const a=$('#baseline').value,b=$('#current').value;if(a===b){$('#comparison').textContent='Choose two different runs to compare.';return;}const [before,after]=await Promise.all([getReport(a),getReport(b)]);const entries=report=>report.results.flatMap(check=>check.findings.map(finding=>({key:JSON.stringify([check.name,finding.rule,finding.path,finding.line,finding.message]),finding,tool:check.name})));const previous=entries(before),current=entries(after);const oldKeys=new Set(previous.map(entry=>entry.key)),newKeys=new Set(current.map(entry=>entry.key));const added=current.filter(entry=>!oldKeys.has(entry.key)),resolved=previous.filter(entry=>!newKeys.has(entry.key));const signature=report=>JSON.stringify([report.fail_under,report.results.map(check=>[check.name,check.weight,check.required])]);const changed=signature(before)!==signature(after);$('#comparison').innerHTML=`${changed?'<p class="notice">Check sets, weights, or thresholds differ. Scores are not directly comparable.</p>':''}<div class="comparison-metrics"><div><strong>${(after.score-before.score)>0?'+':''}${(after.score-before.score).toFixed(2)}</strong><span>Score difference</span></div><div><strong>${added.length}</strong><span>New findings</span></div><div><strong>${resolved.length}</strong><span>Resolved findings</span></div></div>${[['New findings',added],['Resolved findings',resolved]].map(([label,entries])=>`<h3>${label}</h3>${entries.length?`<ul>${entries.slice(0,100).map(entry=>`<li>${escapeHTML(entry.tool)} · ${escapeHTML(entry.finding.rule||entry.finding.level)}: ${escapeHTML(entry.finding.message)}</li>`).join('')}</ul>`:'<p class="muted">None in the normalized evidence.</p>'}`).join('')}<p class="muted">Comparison uses tool, rule, location, and message. Raw-only diagnostics are not included; up to 100 findings per group are shown.</p>`;});
-$('#download-policy').onclick=()=>{const url=URL.createObjectURL(new Blob([state.meta.policy_yaml],{type:'text/yaml'}));const anchor=document.createElement('a');anchor.href=url;anchor.download='.codeproof.yml';anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
-async function poll(){try{await refresh();}catch(exc){error(`Cannot refresh workspace: ${exc.message}`);}setTimeout(poll,state.runs.some(run=>run.status==='running')?1500:10000);}
-navigate();guard(async()=>{state.meta=await api('/api/workspace');$('#repo-name').textContent=state.meta.project;renderTools();await poll();})();
 
-// Theme toggle with persistence
-(function(){
-  const root=document.documentElement;
-  const stored=localStorage.getItem('codeproof-theme');
-  if(stored)root.setAttribute('data-theme',stored);
-  const btn=document.getElementById('theme-toggle');
-  function sync(){const dark=root.getAttribute('data-theme')==='dark'||(!root.getAttribute('data-theme')&&matchMedia('(prefers-color-scheme: dark)').matches);if(btn){btn.textContent=dark?'Light mode':'Dark mode';btn.setAttribute('aria-pressed',String(dark));}}
-  sync();
-  btn?.addEventListener('click',()=>{const dark=root.getAttribute('data-theme')==='dark'||(!root.getAttribute('data-theme')&&matchMedia('(prefers-color-scheme: dark)').matches);root.setAttribute('data-theme',dark?'light':'dark');localStorage.setItem('codeproof-theme',dark?'light':'dark');sync();});
-})();
-// Keyboard shortcuts
-document.addEventListener('keydown',event=>{
-  if(event.target&&['INPUT','TEXTAREA','SELECT'].includes(event.target.tagName))return;
-  if(event.key==='n'||event.key==='N'){const b=document.getElementById('new-scan');if(b&&!b.disabled){b.click();event.preventDefault();}}
-  if(event.key==='/'){const s=document.getElementById('finding-search');if(s){s.focus();event.preventDefault();}}
-  if(event.key==='?'){alert('Shortcuts: N new scan, / search findings, Esc close dialog');event.preventDefault();}
-  if(event.key==='Escape'){document.querySelectorAll('dialog[open]').forEach(d=>d.close());}
+const state = {
+  meta: null,
+  i18n: null,
+  locale: 'en',
+  runs: [],
+  report: null,
+  advice: null,
+  insights: null,
+  insightsOpen: false,
+  selected: null,
+  profile: 'quality',
+  page: 0,
+  findings: [],
+  cache: new Map(),
+  compareTouched: false,
+  terminal: null,
+  lastFocus: null,
+};
+
+const PAGE_KEYS = {
+  overview: ['page.overview.title', 'page.overview.desc'],
+  history: ['page.history.title', 'page.history.desc'],
+  tools: ['page.tools.title', 'page.tools.desc'],
+  policy: ['page.policy.title', 'page.policy.desc'],
+  guides: ['page.guides.title', 'page.guides.desc'],
+};
+const STATUS_KEYS = {
+  running: 'status.running',
+  complete: 'status.complete',
+  error: 'status.error',
+  unavailable: 'status.unavailable',
+  interrupted: 'status.interrupted',
+  passed: 'status.passed',
+  failed: 'status.failed',
+};
+const NEXT_PRIORITY = {
+  block: 'next.block',
+  score: 'next.score',
+  setup: 'next.setup',
+  review: 'next.review',
+};
+
+function t(key, fallback, values = {}) {
+  const catalog = state.i18n?.catalog?.[state.locale]
+    || state.i18n?.catalog?.[state.i18n?.default]
+    || {};
+  let text = catalog[key] ?? fallback ?? key;
+  for (const [name, value] of Object.entries(values)) {
+    text = text.split(`{${name}}`).join(String(value));
+  }
+  return text;
+}
+const tr = (key, fallback, values) => escapeHTML(t(key, fallback, values));
+
+function cleanPath(value) {
+  return String(value ?? '').replace(/[\r\n]+/g, ' ').trim() || '.';
+}
+function posixQuote(value) {
+  return `'${cleanPath(value).replace(/'/g, "'\\''")}'`;
+}
+function windowsQuote(value) {
+  return `"${cleanPath(value).replace(/"/g, '\\"')}"`;
+}
+function fullCommand(command) {
+  const target = state.meta?.target || '.';
+  const platform = state.meta?.platform || '';
+  const cd = platform.startsWith('win')
+    ? `cd /d ${windowsQuote(target)}`
+    : `cd ${posixQuote(target)}`;
+  return `${cd} && ${command}`;
+}
+function commandDetail(actionIndex, commandIndex) {
+  const action = state.advice?.actions?.[actionIndex];
+  if (!action) return null;
+  const spec = action.command_details?.[commandIndex];
+  if (spec) return spec;
+  const command = action.commands?.[commandIndex];
+  return command ? {
+    command,
+    argv: [],
+    full_command: fullCommand(command),
+    execution: false,
+    network: false,
+    install: false,
+  } : null;
+}
+function commandWarnings(spec) {
+  const flags = [];
+  if (spec.execution) flags.push(['terminal.execution', 'May execute repository or package code']);
+  if (spec.network) flags.push(['terminal.network', 'May use the network']);
+  if (spec.install) flags.push(['terminal.install', 'May install packages']);
+  return flags.map(([key, label]) => `<span class="badge warn">${tr(key, label)}</span>`).join('');
+}
+
+const date = value => {
+  const stamp = new Date(value);
+  if (Number.isNaN(stamp.getTime())) return String(value ?? '');
+  return new Intl.DateTimeFormat(state.locale || undefined, {
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  }).format(stamp);
+};
+const badge = value => {
+  const key = STATUS_KEYS[value] || value;
+  return `<span class="badge ${escapeHTML(value)}">${tr(key, value)}</span>`;
+};
+
+function error(message) {
+  $('#error').textContent = message;
+  $('#error').hidden = !message;
+}
+function guard(fn) {
+  return async (...args) => {
+    try { await fn(...args); } catch (exc) { error(exc.message); }
+  };
+}
+async function api(path, options = {}) {
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) throw Error(data.error || t('error.request', 'Request failed. Please try again.'));
+  return data;
+}
+
+function repoError(message) {
+  $('#repo-error').textContent = message || '';
+  $('#repo-error').hidden = !message;
+  if (message) $('#repo-success').hidden = true;
+}
+function repoSuccess(message) {
+  $('#repo-success').textContent = message;
+  $('#repo-success').hidden = false;
+  repoError('');
+}
+function syncRepository() {
+  const button = $('#repo-switch');
+  if (!button || !state.meta) return;
+  $('#repo-name').textContent = state.meta.project;
+  button.title = state.meta.target || '';
+  const roots = state.meta.repository_roots || [];
+  $('#repo-root-hint').textContent = t('repo.allowed', 'Allowed roots: {roots}', {roots: roots.join(' · ')});
+  $('#repo-browse').hidden = !(state.meta.desktop && window.pywebview?.api?.choose_folder);
+}
+function openRepoDialog(opener) {
+  if (!state.meta) return;
+  repoError('');
+  $('#repo-success').hidden = true;
+  $('#repo-path').value = state.meta.target || '';
+  $('#repo-url').value = '';
+  $('#repo-network').checked = false;
+  $('#repo-clone').disabled = true;
+  syncRepository();
+  openModal('repo-dialog', opener);
+}
+async function switchRepository(button, endpoint, payload, successKey, afterSuccess = null) {
+  const label = button.textContent;
+  repoError('');
+  $('#repo-success').hidden = true;
+  button.disabled = true;
+  button.textContent = t('repo.working', 'Working…');
+  try {
+    await api(endpoint, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-CodeProof-Token': state.meta.token},
+      body: JSON.stringify(payload),
+    });
+    state.meta = await api('/api/workspace');
+    state.cache.clear();
+    state.selected = null;
+    state.compareTouched = false;
+    applyI18n(false);
+    syncRepository();
+    renderTools();
+    await refresh();
+    repoSuccess(t(successKey, 'Repository updated.'));
+    if (afterSuccess) afterSuccess();
+  } catch (exc) {
+    repoError(exc.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+
+function navigate() {
+  const hash = location.hash.slice(1);
+  const page = hash in PAGE_KEYS ? hash : 'overview';
+  for (const id of Object.keys(PAGE_KEYS)) $(`#page-${id}`).hidden = id !== page;
+  document.querySelectorAll('[data-page]').forEach(link => {
+    link.classList.toggle('active', link.dataset.page === page);
+    if (link.dataset.page === page) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  });
+  $('#page-title').textContent = t(PAGE_KEYS[page][0], page);
+  $('#page-description').textContent = t(PAGE_KEYS[page][1], '');
+  $('#breadcrumb').textContent = page === 'overview' ? t('nav.overview', 'Overview') : t(PAGE_KEYS[page][0], page);
+}
+async function getReport(id) {
+  if (!state.cache.has(id)) {
+    if (state.cache.size >= 50) state.cache.delete(state.cache.keys().next().value);
+    state.cache.set(id, await api(`/api/runs/${id}`));
+  }
+  return state.cache.get(id);
+}
+async function refresh() {
+  const main = $('#main');
+  const previous = state.selected;
+  main?.setAttribute('aria-busy', 'true');
+  try {
+    state.runs = await api('/api/runs');
+    const running = state.runs.some(run => run.status === 'running');
+    $('#activity').hidden = !running;
+    $('#new-scan').disabled = running;
+    $('#hero-scan').disabled = running;
+    $('#run-count').textContent = state.runs.length;
+    let selected = state.runs.find(run => run.id === state.selected);
+    if (!selected) {
+      selected = state.runs.find(run => run.status === 'complete');
+      state.selected = selected?.id || null;
+    }
+    state.report = selected?.status === 'complete' ? await getReport(selected.id) : null;
+    state.advice = selected?.status === 'complete'
+      ? await api(`/api/advice?run=${encodeURIComponent(selected.id)}`)
+      : null;
+    if (previous !== state.selected) {
+      state.insights = null;
+      state.insightsOpen = false;
+    }
+    renderOverview();
+    renderNextActions();
+    renderInsights();
+    renderHistory();
+  } finally {
+    main?.setAttribute('aria-busy', 'false');
+  }
+}
+
+function renderOverview() {
+  const report = state.report;
+  const count = report ? report.results.filter(check => check.status === 'passed').length : 0;
+  const findings = report ? report.results.flatMap(check => check.findings.map(finding => ({...finding, tool: check.name}))) : [];
+  state.findings = findings;
+  $('#snapshot-label').textContent = report
+    ? t('summary.updated', 'Updated {value}', {value: date(report.generated_at)})
+    : t('summary.ready', 'Ready when you are');
+  const required = report?.results.filter(check => check.required).length || 0;
+  const values = [
+    [
+      t('metric.score', 'Confidence score'),
+      report ? `${report.score}<small> / 100</small>` : '—',
+      report ? t('summary.grade', 'Grade {grade} · threshold {threshold}', {grade: report.grade, threshold: report.fail_under}) : t('metric.scoreHint', 'Weighted checks, transparent evidence'),
+      '◉',
+    ],
+    [
+      t('metric.checks', 'Checks passed'),
+      report ? `${count}<small> / ${report.results.length}</small>` : '—',
+      report ? t('summary.requiredChecks', '{count} required policy checks', {count: required}) : t('metric.checksHint', 'Your results will appear here'),
+      '✓',
+    ],
+    [
+      t('metric.findings', 'Findings'),
+      report ? String(findings.length) : '—',
+      report ? t('summary.acrossTools', 'Across normalized tool output') : t('metric.findingsHint', 'Searchable, file-level evidence'),
+      '◇',
+    ],
+    [
+      t('metric.policy', 'Policy result'),
+      report ? `<span class="${report.policy_passed ? 'good' : 'bad'}">${tr(report.policy_passed ? 'status.passed' : 'status.failed', report.policy_passed ? 'passed' : 'failed')}</span>` : '—',
+      report ? t('summary.scoreGates', 'Score and required tool gates') : t('metric.policyHint', 'A clear release signal'),
+      '⚑',
+    ],
+  ];
+  $('#metrics').innerHTML = values.map(([label, value, foot, icon]) => `<div class="metric"><div class="metric-top"><span>${escapeHTML(label)}</span><span class="metric-icon" aria-hidden="true">${icon}</span></div><div class="metric-value">${value}</div><div class="metric-foot">${escapeHTML(foot)}</div></div>`).join('');
+  renderTrend();
+  $('#tool-preview').innerHTML = state.meta.tools.filter(tool => ['ruff', 'mypy', 'pytest'].includes(tool.id)).map(tool => `<div class="tool-row"><span class="tool-letter">${escapeHTML(tool.id[0].toUpperCase())}</span><strong>${escapeHTML(tool.id)}</strong><span class="tool-status ${tool.available ? 'good' : 'warn'}">${tr(tool.available ? 'tool.available' : 'tool.notInstalled', tool.available ? '● Available' : '○ Not installed')}</span></div>`).join('');
+  const profile = state.meta.profiles[state.runs.find(run => run.id === state.selected)?.profile]?.label || 'Scan';
+  $('#results-description').textContent = report ? `${profile} · ${date(report.generated_at)}` : t('summary.startScan', 'Run a scan to start building your verification history.');
+  $('#exports').innerHTML = report ? ['json', 'html', 'markdown', 'sarif'].map(format => `<a href="/api/runs/${state.selected}/${format}">${format.toUpperCase()} ↓</a>`).join('') : '';
+  $('#check-results').innerHTML = report
+    ? report.results.map((check, index) => `<div class="check-row"><span class="check-name">${escapeHTML(check.name)}</span>${badge(check.status)}<span class="check-summary">${escapeHTML(check.summary)}</span><span class="check-required">${tr(check.required ? 'check.required' : 'check.optional', check.required ? 'Required' : 'Optional')} · ${Number(check.duration_seconds || 0).toFixed(2)}s</span><button class="evidence-button" data-evidence="${index}">${tr('check.evidence', 'Evidence ↗')}</button></div>`).join('')
+    : `<div class="empty"><strong>${tr('findings.firstScan', 'Your first scan is a fresh start.')}</strong>${tr('findings.firstScanHint', 'Choose a preset to check this repository and create a report.')}</div>`;
+  const savedTool = $('#finding-tool').value;
+  $('#finding-tool').innerHTML = `<option value="">${tr('findings.allTools', 'All tools')}</option>` + [...new Set(findings.map(finding => finding.tool))].map(tool => `<option>${escapeHTML(tool)}</option>`).join('');
+  if ([...$('#finding-tool').options].some(option => option.value === savedTool)) $('#finding-tool').value = savedTool;
+  $('#finding-count').textContent = `${findings.length} ${t('summary.findingsCount', 'findings')}`;
+  renderFindings();
+  document.querySelectorAll('[data-evidence]').forEach(button => button.onclick = () => showEvidence(Number(button.dataset.evidence)));
+}
+
+function renderNextActions() {
+  const root = $('#next-actions');
+  $('#next-count').textContent = `${state.advice?.actions?.length || 0} ${t('next.actionsCount', 'actions')}`;
+  if (!state.report || !state.advice) {
+    root.innerHTML = `<p class="muted">${tr('next.noReport', 'Run or select a completed scan to see next actions.')}</p>`;
+    return;
+  }
+  const actions = state.advice.actions || [];
+  if (!actions.length) {
+    root.innerHTML = `<p class="muted">${tr('next.none', 'No blocking action found. Review the report with your team.')}</p>`;
+    return;
+  }
+  const desktop = Boolean(state.meta?.desktop);
+  root.innerHTML = `<p class="next-headline">${escapeHTML(state.advice.headline)}</p><p class="muted">${escapeHTML(state.advice.note)}</p>` + (desktop ? `<p class="muted">${tr('terminal.windowNote', 'Open terminal shows the command in a new window. Copy it and press Enter to run it.')}</p>` : '') + actions.map((action, index) => {
+    const key = NEXT_PRIORITY[action.priority] || 'next.review';
+    const evidence = action.evidence.length
+      ? `<ul>${action.evidence.map(item => `<li>${escapeHTML(item)}</li>`).join('')}</ul>`
+      : '';
+    const details = (action.command_details || []).map((_, commandIndex) => commandDetail(index, commandIndex)).filter(Boolean);
+    const commands = details.length
+      ? `<div><strong>${tr('next.try', 'Try')}</strong><p class="next-command-label">${tr('next.commandLabel', 'Full command (runs in the repository root)')}</p>${details.map((spec, commandIndex) => {
+        const text = spec.full_command || fullCommand(spec.command);
+        const flags = commandWarnings(spec);
+        return `<div class="command"><code>${escapeHTML(text)}</code><div class="command-actions"><button class="secondary small" data-next-copy="${index}:${commandIndex}">${tr('copy', 'Copy')}</button><button class="primary small" data-next-run="${index}:${commandIndex}">${tr('next.runHere', 'Try here')}</button>${desktop ? `<button class="secondary small" data-next-terminal="${index}:${commandIndex}">${tr('next.openTerminal', 'Open terminal')}</button>` : ''}</div></div>${flags ? `<div class="command-warnings">${flags}</div>` : ''}`;
+      }).join('')}</div>`
+      : '';
+    return `<article class="next-card"><div class="next-card-head"><span class="next-rank" aria-hidden="true">${index + 1}</span><strong>${escapeHTML(action.title)}</strong><span class="badge ${escapeHTML(action.priority)}">${tr(key, action.priority)}</span></div><p><strong>${tr('next.why', 'Why it matters')}:</strong> ${escapeHTML(action.why)}</p>${evidence}<p class="muted"><strong>${tr('next.impact', 'Expected effect')}:</strong> ${escapeHTML(action.impact)}</p>${commands}</article>`;
+  }).join('');
+  document.querySelectorAll('[data-next-copy]').forEach(button => button.onclick = guard(async () => {
+    const [actionIndex, commandIndex] = button.dataset.nextCopy.split(':').map(Number);
+    const spec = commandDetail(actionIndex, commandIndex);
+    const text = spec ? (spec.full_command || fullCommand(spec.command)) : '';
+    if (!text || !navigator.clipboard) {
+      button.textContent = t('copy.manual', 'Select text to copy');
+      return;
+    }
+    await navigator.clipboard.writeText(text);
+    button.textContent = t('copied', 'Copied ✓');
+  }));
+  document.querySelectorAll('[data-next-run]').forEach(button => button.onclick = () => {
+    const [actionIndex, commandIndex] = button.dataset.nextRun.split(':').map(Number);
+    openCommandDialog(actionIndex, commandIndex, 'here', button);
+  });
+  document.querySelectorAll('[data-next-terminal]').forEach(button => button.onclick = guard(async () => {
+    const [actionIndex, commandIndex] = button.dataset.nextTerminal.split(':').map(Number);
+    const bridge = window.pywebview?.api;
+    if (!bridge?.open_terminal) {
+      button.textContent = t('terminal.desktopOnly', 'Open terminal is available in the desktop launch.');
+      return;
+    }
+    const result = await bridge.open_terminal(state.selected, actionIndex, commandIndex);
+    if (result?.error) error(result.error);
+    else button.textContent = t('copied', 'Copied ✓');
+  }));
+}
+
+function openCommandDialog(actionIndex, commandIndex, mode, opener) {
+  const spec = commandDetail(actionIndex, commandIndex);
+  if (!spec) return;
+  state.terminal = { run: state.selected, action: actionIndex, command: commandIndex, mode };
+  $('#terminal-command').textContent = spec.full_command || fullCommand(spec.command);
+  $('#terminal-warnings').innerHTML = commandWarnings(spec) || `<span class="muted">${tr('terminal.noWarnings', 'No extra permissions needed.')}</span>`;
+  $('#terminal-output').textContent = '';
+  $('#terminal-confirm').checked = false;
+  $('#terminal-run').disabled = true;
+  $('#terminal-run').textContent = t('terminal.run', 'Run command here');
+  openModal('terminal-dialog', opener);
+}
+
+function renderInsights() {
+  const button = $('#insights-toggle');
+  const panel = $('#insights-panel');
+  const root = $('#insights-content');
+  button.onclick = guard(async () => {
+    if (!state.selected || !state.report) return;
+    if (!state.insights) {
+      state.insights = await api(`/api/insights?run=${encodeURIComponent(state.selected)}`);
+    }
+    state.insightsOpen = !state.insightsOpen;
+    renderInsights();
+  });
+  if (!state.report || !state.selected) {
+    button.hidden = true;
+    panel.hidden = true;
+    return;
+  }
+  button.hidden = false;
+  button.textContent = t(state.insightsOpen ? 'insights.hide' : 'insights.show', state.insightsOpen ? 'Hide fix guidance' : 'Show fix guidance');
+  button.setAttribute('aria-expanded', String(state.insightsOpen));
+  panel.hidden = !state.insightsOpen;
+  if (!state.insightsOpen) return;
+  if (!state.insights) {
+    root.innerHTML = `<p class="muted">${tr('insights.loading', 'Generating local guidance…')}</p>`;
+    return;
+  }
+  const items = state.insights.insights || [];
+  if (!items.length) {
+    root.innerHTML = `<p class="muted">${tr('insights.none', 'No findings need guidance in this report.')}</p>`;
+    return;
+  }
+  root.innerHTML = `<p class="muted">${escapeHTML(state.insights.note)}</p>` + items.map((item, index) => {
+    const steps = `<ol>${item.steps.map(step => `<li>${escapeHTML(step)}</li>`).join('')}</ol>`;
+    const citations = item.citations.length
+      ? `<ul>${item.citations.map(citation => `<li>${escapeHTML(citation)}</li>`).join('')}</ul>`
+      : '';
+    const draft = item.fix_draft
+      ? `<details><summary><strong>${tr('insights.draft', 'Reviewable diff draft')}</strong> · ${escapeHTML(item.fix_draft.path)}:${item.fix_draft.line}</summary><pre class="insight-diff">${escapeHTML(item.fix_draft.diff)}</pre><div class="insight-copy"><button class="secondary small" data-insight-copy="${index}">${tr('insights.copyDiff', 'Copy diff')}</button><span class="muted">${tr('insights.applyWarning', 'CodeProof does not apply changes.')}</span></div></details>`
+      : `<p class="muted">${tr('insights.noDraft', 'No automatic draft for this finding. Follow the steps and review the evidence.')}</p>`;
+    return `<article class="insight-card"><div class="next-card-head"><span class="next-rank" aria-hidden="true">${index + 1}</span><strong>${escapeHTML(item.title)}</strong><span class="badge ${escapeHTML(item.severity)}">${escapeHTML(item.severity)}</span></div><p><strong>${tr('insights.steps', 'Suggested steps')}:</strong></p>${steps}<p><strong>${tr('insights.citations', 'Evidence cited')}:</strong></p>${citations}${draft}</article>`;
+  }).join('');
+  document.querySelectorAll('[data-insight-copy]').forEach(button => button.onclick = guard(async () => {
+    const index = Number(button.dataset.insightCopy);
+    const diff = state.insights.insights[index]?.fix_draft?.diff;
+    if (!diff || !navigator.clipboard) {
+      button.textContent = t('copy.manual', 'Select text to copy');
+      return;
+    }
+    await navigator.clipboard.writeText(diff);
+    button.textContent = t('copied', 'Copied ✓');
+  }));
+}
+
+function renderTrend() {
+  const runs = state.runs.filter(run => run.status === 'complete').slice(0, 12).reverse();
+  if (!runs.length) {
+    $('#trend').innerHTML = `<div class="empty"><strong>${tr('trend.empty', 'Your progress, made visible.')}</strong>${tr('trend.emptyHint', 'Completed scans will build your quality trend.')}</div>`;
+    return;
+  }
+  const points = runs.map((run, index) => [runs.length === 1 ? 250 : 20 + index * 460 / (runs.length - 1), 100 - run.score * 0.8]);
+  const line = points.map(point => point.join(',')).join(' ');
+  const aria = tr('trend.aria', 'Confidence score trend for {count} completed scans', {count: runs.length});
+  $('#trend').innerHTML = `<svg viewBox="0 0 500 120" role="img" aria-label="${aria}"><path class="chart-grid" d="M10 20H490 M10 60H490 M10 100H490"/><polygon class="chart-area" points="${points[0][0]},105 ${line} ${points.at(-1)[0]},105"/><polyline class="chart-line" points="${line}"/>${points.map((point, index) => `<circle class="chart-dot" cx="${point[0]}" cy="${point[1]}" r="4"><title>${escapeHTML(date(runs[index].created))}: ${runs[index].score}/100</title></circle>`).join('')}</svg><div class="trend-labels"><span>${escapeHTML(date(runs[0].created))}</span><span>${tr('trend.latest', 'Latest {score}/100', {score: runs.at(-1).score})}</span></div>`;
+}
+
+function renderFindings() {
+  const query = $('#finding-search').value.toLowerCase();
+  const tool = $('#finding-tool').value;
+  const severity = $('#finding-severity').value;
+  const filtered = state.findings.filter(finding => (!tool || finding.tool === tool) && (!severity || finding.level === severity) && `${finding.message} ${finding.rule} ${finding.path} ${finding.tool}`.toLowerCase().includes(query));
+  const maxPage = Math.max(0, Math.ceil(filtered.length / 25) - 1);
+  state.page = Math.min(state.page, maxPage);
+  const slice = filtered.slice(state.page * 25, (state.page + 1) * 25);
+  $('#findings').innerHTML = slice.length
+    ? `<div class="table-wrap" tabindex="0" role="region" aria-label="${tr('aria.resultsTable', 'Results table')}"><table><caption class="visually-hidden">${tr('aria.resultsTable', 'Results table')}</caption><thead><tr><th>${tr('table.severity', 'SEVERITY')}</th><th>${tr('table.finding', 'FINDING / LOCATION')}</th><th>${tr('table.tool', 'TOOL')}</th></tr></thead><tbody>${slice.map(finding => `<tr><td><span class="severity ${['error', 'high', 'critical', 'low', 'info'].includes(finding.level) ? finding.level : ''}">${escapeHTML(finding.level)}</span></td><td class="finding-message"><strong>${escapeHTML(finding.message)}</strong><small>${escapeHTML(finding.rule || t('findings.finding', 'Finding'))} · ${escapeHTML(finding.path || t('findings.noLocation', 'No location'))}${finding.line ? ':' + finding.line : ''}</small></td><td>${escapeHTML(finding.tool)}</td></tr>`).join('')}</tbody></table></div>`
+    : `<div class="empty"><strong>${tr(state.report ? 'summary.noMatching' : 'findings.firstScan', state.report ? 'No matching findings.' : 'Your first scan is a fresh start.')}</strong>${tr(state.report ? 'findings.noneHint' : 'summary.startScan', state.report ? 'Some tools provide raw output only. Open check evidence for full diagnostics.' : 'Run a scan to start building your verification history.')}</div>`;
+  $('#finding-summary').textContent = t('findings.range', '{from}–{to} of {total} findings', {
+    from: filtered.length ? state.page * 25 + 1 : 0,
+    to: Math.min((state.page + 1) * 25, filtered.length),
+    total: filtered.length,
+  });
+  $('#prev').disabled = state.page === 0;
+  $('#next').disabled = state.page >= maxPage;
+}
+
+function showEvidence(index) {
+  const check = state.report.results[index];
+  $('#evidence-title').textContent = `${check.name} ${t('dialog.evidence', 'Check evidence')}`;
+  const required = t(check.required ? 'check.required' : 'check.optional', check.required ? 'Required' : 'Optional');
+  $('#evidence').innerHTML = `${badge(check.status)}<p>${escapeHTML(check.summary)}</p><p class="muted">${tr('evidence.weight', 'Weight {value}', {value: check.weight})} · ${escapeHTML(required)}</p>${check.findings.length ? `<h3>${tr('evidence.normalized', 'Normalized findings')}</h3><ul>${check.findings.map(finding => `<li><strong>${escapeHTML(finding.rule || finding.level)}</strong> · ${escapeHTML(finding.path || t('findings.noLocation', 'No location'))}<p>${escapeHTML(finding.message)}</p></li>`).join('')}</ul>` : ''}${check.command.length ? `<h3>${tr('evidence.command', 'Command arguments')}</h3><pre tabindex="0">${escapeHTML(JSON.stringify(check.command, null, 2))}</pre>` : ''}${check.raw_output ? `<h3>${tr('evidence.raw', 'Raw tool output')}</h3><pre tabindex="0">${escapeHTML(check.raw_output)}</pre>` : ''}<h3>${tr('dialog.evidence', 'Check evidence')}</h3><pre tabindex="0">${escapeHTML(JSON.stringify(check.evidence, null, 2))}</pre>`;
+  openModal('evidence-dialog');
+}
+
+function renderHistory() {
+  $('#history').innerHTML = state.runs.length
+    ? `<div class="table-wrap" tabindex="0" role="region" aria-label="${tr('history.tableAria', 'Scan history table')}"><table><caption class="visually-hidden">${tr('history.tableAria', 'Scan history table')}</caption><thead><tr><th>${tr('table.run', 'RUN')}</th><th>${tr('table.preset', 'PRESET')}</th><th>${tr('table.status', 'STATUS')}</th><th>${tr('table.score', 'SCORE')}</th><th>${tr('table.policy', 'POLICY')}</th><th></th></tr></thead><tbody>${state.runs.map(run => `<tr><td><strong>${escapeHTML(date(run.created))}</strong><br><small>${run.id.slice(0, 8)}</small>${run.error ? `<p class="bad">${escapeHTML(run.error)}</p>` : ''}</td><td>${escapeHTML(state.meta.profiles[run.profile]?.label || run.profile)}</td><td>${badge(run.status)}</td><td>${run.score ?? '—'}</td><td>${run.policy_passed === null ? '—' : badge(run.policy_passed ? 'passed' : 'failed')}</td><td>${run.status === 'complete' ? `<button class="evidence-button" data-run="${run.id}">${tr('action.openReport', 'Open report ↗')}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
+    : `<div class="empty"><strong>${tr('trend.empty', 'Your progress, made visible.')}</strong>${tr('summary.startScan', 'Run a scan to start building your verification history.')}</div>`;
+  document.querySelectorAll('[data-run]').forEach(button => button.onclick = guard(async () => {
+    state.selected = button.dataset.run;
+    await refresh();
+    location.hash = 'overview';
+  }));
+  const complete = state.runs.filter(run => run.status === 'complete');
+  for (const id of ['baseline', 'current']) {
+    const old = $(`#${id}`).value;
+    $(`#${id}`).innerHTML = complete.map(run => `<option value="${run.id}">${escapeHTML(date(run.created))} · ${run.score}/100 · ${run.id.slice(0, 6)}</option>`).join('');
+    if (state.compareTouched && complete.some(run => run.id === old)) $(`#${id}`).value = old;
+    else $(`#${id}`).value = complete[id === 'baseline' ? Math.min(1, complete.length - 1) : 0]?.id || '';
+  }
+  $('#compare').disabled = complete.length < 2;
+}
+
+function renderTools() {
+  $('#tools-count').textContent = t('tools.count', '{count} integrated checks', {count: state.meta.tools.length});
+  $('#tools').innerHTML = state.meta.tools.map(tool => `<article class="tool-card"><div class="tool-card-top"><span class="mini-icon" aria-hidden="true">${escapeHTML(tool.id[0].toUpperCase())}</span><h3>${escapeHTML(tool.id)}</h3>${badge(tool.available ? 'passed' : 'unavailable')}</div><strong>${escapeHTML(tool.label)}</strong><p>${escapeHTML(tool.description)}</p><code>${escapeHTML(tool.available ? t('tools.ready', 'Ready to use in a scan preset') : tool.install)}</code></article>`).join('');
+  const commands = ['codeproof scan . --jobs 3', 'codeproof templates', 'codeproof policy --diff-template team', 'codeproof changed .', 'codeproof history . --format csv', 'codeproof verify-viewer report.html', 'codeproof scan . --cache', 'codeproof policy --json'];
+  $('#commands').innerHTML = commands.map((command, index) => `<div class="command"><code>${escapeHTML(fullCommand(command))}</code><button class="secondary small" data-copy="${index}">${tr('copy', 'Copy')}</button></div>`).join('');
+  document.querySelectorAll('[data-copy]').forEach(button => button.onclick = guard(async () => {
+    if (!navigator.clipboard) { button.textContent = t('copy.manual', 'Select text to copy'); return; }
+    await navigator.clipboard.writeText(fullCommand(commands[Number(button.dataset.copy)]));
+    button.textContent = t('copied', 'Copied ✓');
+  }));
+  const quickstarts = ['codeproof quickstart . --preset balanced', 'codeproof templates', 'codeproof policy --template team', 'codeproof changed . --json', 'codeproof scan . --preset strict --format sarif'];
+  $('#quickstart-commands').innerHTML = quickstarts.map((command, index) => `<div class="command"><code>${escapeHTML(fullCommand(command))}</code><button class="secondary small" data-quick="${index}">${tr('copy', 'Copy')}</button></div>`).join('');
+  document.querySelectorAll('[data-quick]').forEach(button => button.onclick = guard(async () => {
+    if (!navigator.clipboard) { button.textContent = t('copy.manual', 'Select text to copy'); return; }
+    await navigator.clipboard.writeText(fullCommand(quickstarts[Number(button.dataset.quick)]));
+    button.textContent = t('copied', 'Copied ✓');
+  }));
+  const cfg = state.meta.policy;
+  $('#policy-yaml').textContent = state.meta.policy_yaml;
+  $('#policy-facts').innerHTML = [
+    [t('policy.minScore', 'Minimum score'), `${cfg.fail_under} / 100`],
+    [t('policy.requiredTools', 'Required tools'), cfg.required_tools.join(', ') || t('policy.none', 'None')],
+    [t('policy.severityGate', 'Severity gate'), cfg.severity_gate || t('policy.off', 'off')],
+    [t('policy.cache', 'Result cache'), state.meta.cache?.enabled ? t('policy.results', '{count} result(s)', {count: state.meta.cache.entries}) : t('policy.off', 'off')],
+    [t('policy.timeout', 'Tool timeout'), t('policy.seconds', '{count} seconds', {count: cfg.timeout_seconds})],
+    [t('policy.workers', 'Configured workers'), String(cfg.jobs)],
+  ].map(([label, value]) => `<div class="policy-fact"><span>${escapeHTML(label)}</span><strong>${escapeHTML(value)}</strong></div>`).join('');
+  const guides = [
+    ['guide.preCommit', 'quick'],
+    ['guide.pr', 'quality'],
+    ['guide.security', 'security'],
+    ['guide.release', 'policy'],
+  ];
+  $('#guides').innerHTML = guides.map(([key, profile], index) => `<article class="guide-card"><span class="guide-number">0${index + 1}</span><h3>${tr(key + '.title')}</h3><p>${tr(key + '.desc')}</p><button class="text-link" data-guide="${profile}">${tr(key + '.action')} →</button></article>`).join('');
+  document.querySelectorAll('[data-guide]').forEach(button => button.onclick = () => openScan(button.dataset.guide));
+  $('#profiles').innerHTML = Object.entries(state.meta.profiles).map(([key, profile]) => `<label class="profile"><input type="radio" name="profile" value="${key}" ${key === state.profile ? 'checked' : ''}><strong>${escapeHTML(profile.label)}</strong><p>${escapeHTML(profile.description)}</p></label>`).join('');
+  document.querySelectorAll('[name="profile"]').forEach(radio => radio.onchange = () => { state.profile = radio.value; updateScope(); });
+  $('#threshold').value = cfg.fail_under;
+  $('#jobs').innerHTML = Array.from({length: 8}, (_, index) => `<option>${index + 1}</option>`).join('');
+  $('#jobs').value = String(cfg.jobs);
+  updateScope();
+}
+
+function updateScope() {
+  const profile = state.meta.profiles[state.profile];
+  $('#scan-tools').textContent = profile.tools.join(' · ') || t('scan.noChecks', 'No enabled checks');
+  $('#execution-label').hidden = !profile.execution;
+  $('#network-label').hidden = !profile.network;
+  $('#allow-execution').checked = false;
+  $('#allow-network').checked = false;
+}
+
+function openModal(id, opener) {
+  state.lastFocus = opener || document.activeElement;
+  const dialog = document.getElementById(id);
+  if (dialog && !dialog.open) dialog.showModal();
+}
+function openScan(profile = 'quality') {
+  if (!state.meta) return;
+  state.profile = profile;
+  const radio = document.querySelector(`[name="profile"][value="${profile}"]`);
+  if (radio) radio.checked = true;
+  updateScope();
+  $('#scan-error').hidden = true;
+  openModal('scan-dialog', document.activeElement);
+}
+
+$('#new-scan').onclick = () => openScan();
+$('#hero-scan').onclick = () => openScan();
+$('#repo-switch').onclick = event => openRepoDialog(event.currentTarget);
+$('#about').onclick = () => { location.hash = 'guides'; };
+$('#shortcuts-button').onclick = () => openModal('shortcuts-dialog', $('#shortcuts-button'));
+window.addEventListener('hashchange', navigate);
+document.querySelectorAll('[data-close]').forEach(button => button.onclick = () => document.getElementById(button.dataset.close).close());
+document.querySelectorAll('dialog').forEach(dialog => dialog.addEventListener('close', () => {
+  const target = state.lastFocus;
+  state.lastFocus = null;
+  if (target && document.contains(target) && typeof target.focus === 'function') target.focus();
+}));
+for (const id of ['finding-search', 'finding-tool', 'finding-severity']) {
+  $(`#${id}`).addEventListener(id === 'finding-search' ? 'input' : 'change', () => { state.page = 0; renderFindings(); });
+}
+$('#prev').onclick = () => { state.page--; renderFindings(); };
+$('#next').onclick = () => { state.page++; renderFindings(); };
+$('#refresh').onclick = guard(refresh);
+
+$('#repo-network').addEventListener('change', event => {
+  $('#repo-clone').disabled = !event.target.checked || !$('#repo-url').value.trim();
 });
-const err=document.getElementById('error');if(err)err.setAttribute('aria-live','assertive');
+$('#repo-url').addEventListener('input', () => {
+  $('#repo-clone').disabled = !$('#repo-network').checked || !$('#repo-url').value.trim();
+});
+$('#repo-local').onclick = event => switchRepository(
+  event.currentTarget,
+  '/api/repository/local',
+  {path: $('#repo-path').value},
+  'repo.localSuccess',
+);
+$('#repo-clone').onclick = event => switchRepository(
+  event.currentTarget,
+  '/api/repository/github',
+  {url: $('#repo-url').value, allow_network: true},
+  'repo.githubSuccess',
+  () => openScan('quality'),
+);
+$('#repo-browse').onclick = guard(async () => {
+  const bridge = window.pywebview?.api;
+  if (!bridge?.choose_folder) {
+    repoError(t('repo.desktopBrowseOnly', 'Browse is available in the desktop launch. Type a path here in the browser.'));
+    return;
+  }
+  const result = await bridge.choose_folder();
+  if (result?.error) repoError(result.error);
+  else if (result?.path) {
+    $('#repo-path').value = result.path;
+    repoError('');
+  }
+});
+
+$('#terminal-confirm').addEventListener('change', event => {
+  $('#terminal-run').disabled = !event.target.checked;
+});
+$('#terminal-copy').onclick = guard(async () => {
+  const text = $('#terminal-command').textContent;
+  if (!text || !navigator.clipboard) {
+    $('#terminal-copy').textContent = t('copy.manual', 'Select text to copy');
+    return;
+  }
+  await navigator.clipboard.writeText(text);
+  $('#terminal-copy').textContent = t('copied', 'Copied ✓');
+});
+$('#terminal-run').onclick = guard(async () => {
+  const context = state.terminal;
+  if (!context || !state.meta) return;
+  const button = $('#terminal-run');
+  button.disabled = true;
+  button.textContent = t('terminal.running', 'Running…');
+  $('#terminal-output').textContent = '';
+  try {
+    const result = await api('/api/command', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-CodeProof-Token': state.meta.token},
+      body: JSON.stringify({run: context.run, action: context.action, command: context.command}),
+    });
+    const parts = [result.stdout || '', result.stderr ? `\n--- stderr ---\n${result.stderr}` : ''];
+    $('#terminal-output').textContent = parts.join('').trim()
+      || t('terminal.noOutput', 'No output was produced.');
+    const summary = t('terminal.exit', 'Exit code {code}', {code: result.exit_code});
+    button.textContent = `${summary} · ${t(result.exit_code === 0 ? 'terminal.done' : 'terminal.failed', result.exit_code === 0 ? 'Command finished. Review the output above.' : 'Command failed. Review the output above.')}`;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('#scan-form').onsubmit = async event => {
+  event.preventDefault();
+  $('#submit-scan').disabled = true;
+  $('#scan-error').hidden = true;
+  try {
+    const result = await api('/api/scan', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-CodeProof-Token': state.meta.token},
+      body: JSON.stringify({
+        profile: state.profile,
+        fail_under: Number($('#threshold').value),
+        jobs: Number($('#jobs').value),
+        allow_execution: $('#allow-execution').checked,
+        allow_network: $('#allow-network').checked,
+      }),
+    });
+    state.selected = result.id;
+    state.page = 0;
+    $('#scan-dialog').close();
+    location.hash = 'overview';
+    error('');
+    await refresh();
+  } catch (exc) {
+    $('#scan-error').textContent = exc.message;
+    $('#scan-error').hidden = false;
+  } finally {
+    $('#submit-scan').disabled = false;
+  }
+};
+for (const id of ['baseline', 'current']) $(`#${id}`).onchange = () => {
+  state.compareTouched = true;
+  $('#comparison').textContent = t('compare.updated', 'Choose Compare runs to update the comparison.');
+};
+
+const findingLine = entry => `${escapeHTML(entry.tool)} · ${escapeHTML(entry.rule || entry.level)} · ${escapeHTML(entry.path || 'no file')}${entry.line ? ':' + entry.line : ''}: ${escapeHTML(entry.message)}`;
+const comparisonGroups = data => {
+  const groups = [
+    ['summary.newFindings', data.added],
+    ['summary.resolvedFindings', data.resolved],
+    ['summary.movedFindings', data.changed],
+  ];
+  return groups.map(([label, entries]) => `<h3>${tr(label)} (${entries.length})</h3>${entries.length ? `<ul>${entries.slice(0, 100).map(entry => {
+    const changes = entry.changes ? Object.entries(entry.changes).map(([key, value]) => `${key} ${value.before ?? '—'} → ${value.after ?? '—'}`).join(', ') : '';
+    return `<li>${findingLine(entry)}${changes ? ` <small>${escapeHTML(changes)}</small>` : ''}</li>`;
+  }).join('')}</ul>` : `<p class="muted">${tr('summary.none', 'None in the normalized evidence.')}</p>`}`).join('');
+};
+
+$('#compare').onclick = guard(async () => {
+  const baseline = $('#baseline').value;
+  const current = $('#current').value;
+  if (baseline === current) {
+    $('#comparison').textContent = t('compare.chooseTwo', 'Choose two different runs to compare.');
+    return;
+  }
+  const query = new URLSearchParams({baseline, current});
+  const data = await api(`/api/compare?${query}`);
+  $('#comparison').innerHTML = `${data.configuration_changed ? `<p class="notice">${tr('compare.configuration')}</p>` : ''}${data.source_revision_changed ? `<p class="notice">${tr('compare.revision')}</p>` : ''}<div class="comparison-metrics"><div><strong>${data.score_delta > 0 ? '+' : ''}${data.score_delta.toFixed(2)}</strong><span>${tr('summary.scoreDifference', 'Score difference')}</span></div><div><strong>${data.added.length}</strong><span>${tr('summary.newFindings', 'New findings')}</span></div><div><strong>${data.resolved.length}</strong><span>${tr('summary.resolvedFindings', 'Resolved findings')}</span></div><div><strong>${data.changed.length}</strong><span>${tr('summary.movedFindings', 'Moved or reclassified')}</span></div></div>${comparisonGroups(data)}<p class="muted">${tr('compare.identity', 'Matched by {method}; line moves are not new findings. Up to 100 findings per group are shown.', {method: data.identity_method})}</p>`;
+});
+
+$('#scope-changes').onclick = guard(async () => {
+  const params = new URLSearchParams({base: $('#change-base').value, staged: String($('#change-staged').checked), whole_files: String($('#change-whole').checked)});
+  const run = state.runs.find(item => item.id === state.selected && item.status === 'complete') || state.runs.find(item => item.status === 'complete');
+  if (run) params.set('run', run.id);
+  const data = await api(`/api/changes?${params}`);
+  const summary = data.summary || {};
+  const limitations = data.limitations?.length ? `<p class="muted">${data.limitations.map(escapeHTML).join(' · ')}</p>` : '';
+  $('#changed-code').innerHTML = data.findings?.length
+    ? `<div class="comparison-metrics"><div><strong>${summary.findings_scoped ?? data.findings.length}</strong><span>${tr('summary.findingsScoped', 'Findings in changed code')}</span></div><div><strong>${summary.files_changed ?? data.files_changed.length}</strong><span>${tr('summary.filesChanged', 'Files changed')}</span></div><div><strong>${summary.findings_total ?? '—'}</strong><span>${tr('summary.findingsTotal', 'Findings in full scan')}</span></div></div><ul>${data.findings.slice(0, 100).map(finding => `<li>${findingLine(finding)}</li>`).join('')}</ul>${limitations}`
+    : `<p class="muted">${tr('changed.noFindings', 'No findings in the changed lines.')} ${summary.findings_total ? tr('changed.elsewhere', '{count} finding(s) exist elsewhere in the full scan.', {count: summary.findings_total}) : ''}</p>${limitations}`;
+});
+
+$('#export-history').onclick = () => {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(state.runs, null, 2)], {type: 'application/json'}));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = 'codeproof-history.json';
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+$('#download-policy').onclick = () => {
+  const url = URL.createObjectURL(new Blob([state.meta.policy_yaml], {type: 'text/yaml'}));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = '.codeproof.yml';
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+function readStored(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function writeStored(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* storage may be disabled */ }
+}
+const root = document.documentElement;
+function darkActive() {
+  const explicit = root.getAttribute('data-theme');
+  return explicit === 'dark' || (!explicit && matchMedia('(prefers-color-scheme: dark)').matches);
+}
+function syncTheme() {
+  const button = $('#theme-toggle');
+  if (!button) return;
+  const dark = darkActive();
+  button.textContent = t(dark ? 'action.light' : 'action.dark', dark ? 'Light mode' : 'Dark mode');
+  button.setAttribute('aria-pressed', String(dark));
+}
+function syncContrast() {
+  const button = $('#contrast-toggle');
+  if (!button) return;
+  button.setAttribute('aria-pressed', String(root.getAttribute('data-contrast') === 'high'));
+}
+(function initPreferences() {
+  const storedTheme = readStored('codeproof-theme');
+  if (storedTheme) root.setAttribute('data-theme', storedTheme);
+  const storedContrast = readStored('codeproof-contrast');
+  if (storedContrast) root.setAttribute('data-contrast', storedContrast);
+  else if (matchMedia('(prefers-contrast: more)').matches) root.setAttribute('data-contrast', 'high');
+  syncTheme();
+  syncContrast();
+})();
+$('#theme-toggle')?.addEventListener('click', () => {
+  const next = darkActive() ? 'light' : 'dark';
+  root.setAttribute('data-theme', next);
+  writeStored('codeproof-theme', next);
+  syncTheme();
+});
+$('#contrast-toggle')?.addEventListener('click', () => {
+  const next = root.getAttribute('data-contrast') === 'high' ? 'normal' : 'high';
+  root.setAttribute('data-contrast', next);
+  writeStored('codeproof-contrast', next);
+  syncContrast();
+});
+$('#locale-select')?.addEventListener('change', event => {
+  state.locale = event.target.value;
+  writeStored('codeproof-locale', state.locale);
+  applyI18n(true);
+});
+
+function applyI18n(rerender = true) {
+  const locale = state.locale || state.i18n?.default || 'en';
+  state.locale = locale;
+  root.lang = locale;
+  $('#document-title').textContent = t('app.title', 'CodeProof · Developer workspace');
+  document.querySelectorAll('[data-i18n]').forEach(element => { element.textContent = t(element.dataset.i18n, element.textContent); });
+  document.querySelectorAll('[data-i18n-aria]').forEach(element => element.setAttribute('aria-label', t(element.dataset.i18nAria, element.getAttribute('aria-label') || '')));
+  document.querySelectorAll('[data-i18n-placeholder]').forEach(element => element.setAttribute('placeholder', t(element.dataset.i18nPlaceholder, element.getAttribute('placeholder') || '')));
+  const selector = $('#locale-select');
+  if (selector) selector.value = locale;
+  navigate();
+  syncTheme();
+  syncContrast();
+  if (rerender && state.meta) {
+    renderOverview();
+    renderNextActions();
+    renderInsights();
+    renderHistory();
+    renderTools();
+  }
+}
+
+document.addEventListener('keydown', event => {
+  if (event.defaultPrevented) return;
+  if (event.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName)) return;
+  if (event.key === 'n' || event.key === 'N') {
+    const button = $('#new-scan');
+    if (button && !button.disabled) { button.click(); event.preventDefault(); }
+  }
+  if (event.key === '/') {
+    const search = $('#finding-search');
+    if (search) { search.focus(); event.preventDefault(); }
+  }
+  if (event.key === '?') {
+    openModal('shortcuts-dialog', $('#shortcuts-button'));
+    event.preventDefault();
+  }
+  if (event.key === 'Escape') document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
+});
+
+function chooseLocale(catalog) {
+  const languages = [...(navigator.languages || []), navigator.language].filter(Boolean).map(value => value.toLowerCase().split('-')[0]);
+  return languages.find(value => catalog.locales.includes(value)) || catalog.default;
+}
+
+async function poll() {
+  try { await refresh(); } catch (exc) { error(t('error.refresh', 'Cannot refresh workspace: {message}', {message: exc.message})); }
+  setTimeout(poll, state.runs.some(run => run.status === 'running') ? 1500 : 10000);
+}
+
+navigate();
+guard(async () => {
+  const [meta, catalog] = await Promise.all([api('/api/workspace'), api('/api/i18n')]);
+  state.meta = meta;
+  state.i18n = catalog;
+  const storedLocale = readStored('codeproof-locale');
+  state.locale = (storedLocale && catalog.locales.includes(storedLocale)) ? storedLocale : chooseLocale(catalog);
+  applyI18n(false);
+  syncRepository();
+  renderTools();
+  await poll();
+})();

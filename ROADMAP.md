@@ -1,79 +1,136 @@
 # CodeProof-AI — 10-Release Roadmap
 
-Current version: **0.1.0** (CLI + GitHub Action + local developer workspace, 9 checks, SARIF/JSON/MD/HTML reports, provenance, coverage ingestion, bounded findings, configurable retention).
+Current release: **1.6.0 — Switchable local workspace** (validated local folders and public GitHub cloning from the UI, plus v0.2–v1.5 foundations).
 
 ## Guiding principles
+
 - **Evidence over claims**: reports show what ran, what passed/failed, and what was excluded.
 - **Local-first & transparent**: predictable execution, explicit limitations, user-controlled network use.
 - **Composable**: CLI, GUI, and CI share one core engine and policy.
 - **Safe by default**: clear warnings when scanning executes untrusted code.
+- **Easy before powerful**: presets and one-command onboarding; full YAML control when needed.
 
 ## Releases
 
-### v0.2.0 — CI adoption & annotations
-- GitHub Code Scanning annotations from SARIF; PR comment summaries.
-- Configurable local Semgrep rules directory (offline, no rule downloads).
-- Lockfile support for pip-audit (poetry.lock, Pipfile.lock, uv.lock).
-- Machine-readable `doctor --json` (delivered) + install hints.
-- Exit criteria: SARIF validates against schema; annotations point to source lines; offline config completes without network.
+### v0.2.0 — Revamp & adoption foundation — **delivered**
+- `codeproof quickstart`, four presets, `init --preset`, `scan --preset`.
+- Severity-aware policy with `severity_gate` and blocking findings.
+- Report schema 1.1 with migration and validation helpers.
+- `codeproof annotate` for GitHub annotations + job summary; `codeproof export` for SARIF from saved JSON.
+- Lockfile auditing for `poetry.lock`, `Pipfile.lock`, and `uv.lock`.
+- `codeproof compare` for two saved reports; GUI quick-start cards and severity display.
+- `PRODUCT.md`, `docs/audit.md`, CI matrix, 45 passing tests.
 
-### v0.3.0 — Stronger evidence (part 1)
-- Severity-aware policy: fail on high/critical findings even when a tool exits 0.
-- Versioned report schema (1.0 → 1.1) with migration + consumer contract tests.
-- Real pytest counts & coverage ingestion (delivered).
-- mypy normalization (delivered).
-- Exit criteria: high-severity gates cannot be offset by unrelated passes; schema migration tests pass.
+### v0.3.0 — Stronger evidence — **delivered**
+- Canonical severity vocabulary (`normalize_severity`) used by every adapter and the policy gate.
+- Bandit/Semgrep/pip-audit severities normalized; unknown labels downgrade safely to `warning`.
+- Consumer contract tests for schema 1.1 migration, unsupported versions and hostile report text.
+- Shareable policy packs via `codeproof policy --preset`; explicit 1.0 → current migration via `--migrate`.
+- 49 passing tests.
 
-### v0.4.0 — Faster large repositories
-- Benchmarked discovery (p50/p95 timings on small/medium/large fixtures).
-- Streamed/limited subprocess output (no unbounded buffering).
-- Process-tree cancellation on timeout (no orphan processes).
-- Incremental cache keyed on source, config, locks, tool/Python versions.
-- Exit criteria: no orphan processes after timeout; changed inputs invalidate cache; timings published.
+### v0.4.0 — Faster large repositories — **delivered**
+- Reproducible offline harness (`scripts/benchmark.py`) with p50/p95 for 10/200/1000-file fixtures; raw data in `docs/performance.json`, interpretation in `docs/performance.md`.
+- Bounded tail buffers for stdout/stderr (`process.py`); truncation is recorded in evidence and summaries.
+- Process-tree cancellation on timeout: process groups on POSIX, `taskkill /T /F` on Windows, direct-child fallback.
+- Opt-in content-addressed cache keyed on source/test content, policy, lockfiles, tool version, Python version and CodeProof version; network-backed checks excluded; 200-entry cap.
+- `codeproof scan --cache/--no-cache` and `codeproof cache` / `codeproof cache --clear`; cache status in the workspace metadata.
+- 56 passing tests.
 
-### v0.5.0 — Changed-code baselines
-- Git-diff-scoped findings (only changed lines/files).
-- Baseline vs. current comparison with new/resolved grouping (UI delivered; equivalence checks improved).
-- Configure retention (delivered) + export of long-term history.
-- Exit criteria: compare two saved reports without rerunning; policy changes show a clear diff.
+### v0.5.0 — Changed-code baselines — **delivered**
+- `codeproof changed` scopes saved findings to changed lines from a local `git diff`; `--base`, `--staged`, `--whole-files`, `--json` and `--output` are supported. Untracked and deleted files count as fully changed.
+- Stable finding identity (tool + rule + path + normalized message, with an occurrence suffix for duplicates) groups moved and reclassified findings instead of reporting them as new plus resolved.
+- `codeproof compare` now reports new, resolved and moved/reclassified findings, configuration changes and source-revision changes.
+- `codeproof history` exports local runs as table, JSON, JSONL, CSV or Markdown; `--full` embeds saved reports.
+- GUI history offers grouped comparison, changed-code scoping and history export through read-only local API endpoints.
+- 62 passing tests.
 
-### v0.6.0 — Team workflows (part 1)
-- Reviewable policy templates (strict/balanced/fast/security) with clear diffs.
-- Distributable static viewer (single HTML with embedded data, no server).
-- Report history comparison equivalence checks.
-- Exit criteria: keyboard & screen-reader checks pass; artifacts require no external assets.
+### v0.6.0 — Team workflows (part 1) — **delivered**
+- Four reviewable templates (`starter`, `team`, `release`, `security`) via `codeproof templates` and `codeproof policy --template`; generated YAML carries rationale and review prompts.
+- `codeproof policy --diff-template NAME` produces a semantic diff with actionable impacts for thresholds, gates, required tools, checks, weights and config.
+- Static HTML viewer embeds the full report and an optional baseline comparison; no external scripts, styles, fonts or network calls.
+- `codeproof export --baseline OLD.json` and `codeproof verify-viewer` check embedded data against saved reports and the CLI comparison engine.
+- CI runs `scripts/check_viewer.py`, including an external-asset scan and a tamper-rejection check.
+- 67 passing tests.
 
-### v0.7.0 — Accessibility & localization
-- Full keyboard/screen-reader audit and fixes.
-- Explicit translation catalog (i18n) with English + browser-locale date formatting (delivered baseline).
-- High-contrast theme and reduced-motion support.
-- Exit criteria: WCAG 2.2 AA for core flows; localization catalog validated.
+### v0.7.0 — Accessibility & localization — **delivered**
+- Keyboard audit: skip link, visible focus, `N`/`/`/`?`/`Esc` shortcuts, a shortcut dialog instead of an alert, and focus returned to the opener when dialogs close.
+- Screen-reader fixes: `aria-current`, labeled live regions, table captions, busy state during refresh, explicit control labels, and a keyboard-reachable policy YAML region.
+- Validated `en`/`es`/`fr` catalog served at `/api/i18n`; browser locale is detected, overridable and persisted; dates use `Intl.DateTimeFormat`. Tool output and report evidence remain verbatim.
+- High-contrast toggle honoring `prefers-contrast`, plus global reduced-motion handling honoring `prefers-reduced-motion`.
+- `scripts/check_i18n.py` in CI plus `tests/test_i18n.py` validate catalog parity, static key references and accessibility hooks.
+- 71 passing tests.
 
-### v0.8.0 — Extensibility & multi-language groundwork
-- Stable plugin/adapter API for custom checks (coverage, vulture, complexity, license).
-- Abstract runner/report model to support JS/TS while keeping Python best-in-class.
-- Configurable worker pool defaults with measured speedups.
-- Exit criteria: documented extension API; at least one third-party-style adapter example.
+### v0.8.0 — Extensibility & multi-language groundwork — **delivered**
+- Published adapter contract v1: `AdapterContext`, `Adapter`, `CommandAdapter`, `PythonAdapter` and an explicit entry-point registry (`codeproof.adapters`). Repository code is never auto-loaded; policy `plugins:` or `--plugin` opts in.
+- Built-in checks now run through the same adapter boundary. `Runner` plus `ThreadPoolRunner`/`SerialRunner` schedule checks without changing `CheckResult`, scoring, gates or report schema.
+- Third-party-style examples for vulture (command adapter) and license checks (pure-Python adapter), with documented entry-point packaging and safety expectations (`docs/extensions.md`).
+- `jobs` stays 1–8 with a safe serial default; `scripts/benchmark_workers.py` records measured scheduling speedups and limits (`docs/performance.md`).
+- `codeproof plugins` lists installed adapters; GUI tool metadata and execution/network consent now include plugin capabilities.
+- 80 passing tests.
 
-### v0.9.0 — Stability & compatibility
-- Supported Python-version matrix (3.10–3.13) in CI.
-- Packaging smoke tests (HTML template verified in built wheels).
-- Pinned reproducible CI dependency set with update cadence.
-- Backward-compatible config migrations and versioned report schema guarantees.
-- Exit criteria: integration coverage for supported checker versions; hostile JSON/text fixtures.
+### v0.9.0 — Stability & compatibility — **delivered**
+- Python 3.10–3.13 is maintained in push/PR CI and in a weekly compatibility workflow; direct dependencies are pinned in `requirements/ci.txt` for CI and the Action.
+- Dependabot updates pins weekly (Actions monthly); `docs/compatibility.md` documents the supported versions, additive migrations, exit codes and update cadence.
+- `scripts/check_packaging.py` builds a wheel and verifies the viewer template, web assets, extension API, version metadata and CLI entry point in CI and pytest.
+- Legacy policies load without silent gate changes; `migrate_policy` and schema 1.1 migration are additive and covered by consumer tests.
+- Fixed-output fixtures cover supported Ruff, mypy, pytest, Bandit, Semgrep and pip-audit versions; real executable integration tests run when tools are installed. Hostile JSON/text and plugin failures become bounded evidence instead of crashes.
+- 128 passing tests.
 
-### v1.0.0 — General availability
-- Stability guarantees: versioned report schema, backward-compatible config, documented extension API.
-- Policy packs & provenance (signed/shareable profiles).
-- Workspace/monorepo support: per-package policies, aggregated scoring, targeted scans.
-- Exit criteria: public API documented; migration guide; no breaking changes without major bump.
+### v1.0.0 — Actionable evidence & GA readiness — **delivered**
+- Deterministic action-plan schema 1.0 derived only from saved evidence: severity gates, required gates, score impact, setup gaps and human review.
+- `codeproof next REPORT.json` plus a short `scan`/`quickstart` summary (`--no-next` opt-out); the same plan appears in the GUI, Markdown, self-contained HTML, job summary and `/api/advice`.
+- Suggested commands sanitize tool-provided paths; no check is run, no file is changed, and no finding is invented.
+- Documented stability contract (`docs/compatibility.md`), action-plan contract (`docs/next-actions.md`), wheel packaging check for the new module, and version 1.0.0.
+- Remaining GA items (policy-pack provenance and monorepo aggregation) stay explicitly planned rather than implied.
+- 134 passing tests; Ruff, mypy, `node --check`, viewer/i18n/packaging checks and YAML parsing pass.
 
-### v1.1.0 — AI-assisted, evidence-grounded insights (optional)
-- Summarize findings and suggest fixes with citations to check output.
-- Opt-in only; never claims correctness; preserves local-first core.
-- Exit criteria: every suggestion cites evidence; user can disable entirely.
+### v1.1.0 — Guided insights & review-only drafts — **delivered**
+- `codeproof insights REPORT.json --root .` explains findings with suggested steps and at least one citation to saved check output; no model, network call or code execution is used.
+- A narrow allowlist produces unified diff drafts for single-line unused imports. Drafts are previewed in the CLI and GUI, never applied, and reject paths outside the repository, symlinks, oversized files and unexpected lines.
+- The browser workspace reveals fix guidance only after an explicit **Show fix guidance** click; the JSON contract, note and limitations make the deterministic nature explicit.
+- Documented in `docs/insights.md`; packaged module and localized UI keys are covered by existing smoke checks. Model-backed assistance is deliberately **not** claimed.
+- Exit criteria met: every insight cites evidence; the feature is opt-in and can be ignored entirely; local-first behavior and evidence-over-claims are preserved.
+- 139 passing tests; Ruff, mypy, `node --check`, viewer/i18n/packaging checks and YAML parsing pass.
 
-## Status legend
-- (delivered) items already shipped in 0.1.0.
-- M/L effort estimates remain relative planning, not dates.
-- Hosted team edition (auth, queues, multi-tenant) requires separate product demand and security design; not scheduled.
+### v1.2.0 — Trustable policy packs — **delivered**
+- `codeproof pack create/inspect/verify` stores an effective policy with schema 1.0 provenance metadata and a deterministic SHA-256 checksum.
+- `codeproof policy --pack` and `codeproof scan --pack` use only verified packs and reject policy-changing overrides so provenance cannot be silently invalidated.
+- Reports made with a pack gain an additive `policy_pack` field; limitations state that a checksum is not a signature. The GitHub Action gains an optional mutually exclusive `policy-pack` input.
+- Pack input is bounded, schema-validated, JSON-only and verified with constant-time checksum comparison. Model-backed identity or signing is deliberately **not** claimed (`docs/policy-packs.md`).
+- 142 passing tests; Ruff, mypy, `node --check`, viewer/i18n/packaging checks and YAML parsing pass.
+
+### v1.3.0 — Focused monorepo evidence — **delivered**
+- `codeproof projects` discovers Python project markers without executing code; `.codeproof-workspace.yml` provides reviewable names, paths, optional per-project policies and weights.
+- `codeproof aggregate` runs the normal per-project engine, writes JSON/Markdown/self-contained HTML workspace reports, and supports targeted `--project` runs.
+- Aggregate score is weighted, but every selected project must pass; the highest project threshold applies unless the manifest sets an aggregate gate. Findings are not deduplicated across projects.
+- Project paths are bounded to 50 entries, must stay inside the repository and cannot be symlinks. Manifest and aggregate contracts are documented in `docs/monorepos.md`.
+- 146 passing tests; Ruff, mypy, `node --check`, viewer/i18n/packaging checks and YAML parsing pass.
+
+### v1.4.0 — Portable evidence bundles — **delivered**
+- `codeproof bundle create/inspect/verify` packages a saved schema 1.1 report with optional embedded artifacts into one bounded JSON file with SHA-256 checksums.
+- Artifacts are explicitly opted in, relative to the repository, bounded (20 files, 1 MB each, 5 MB total), and verified with constant-time comparisons, canonical base64 and strict schema validation.
+- Bundle metadata states that checksum integrity is **not a signature**; verification is local, read-only and never runs checks or extracts files (`docs/evidence-bundles.md`).
+- 149 passing tests; Ruff, mypy, `node --check`, viewer/i18n/packaging checks and YAML parsing pass.
+
+### v1.5.0 — Runnable local workspace — **delivered**
+- The sidebar is a bounded, independently scrolling region; right-side results use readable typography, wrapping tables and consistent light/dark/high-contrast tokens without losing a11y hooks.
+- Suggested commands display in full with a repository-root `cd`; Copy works on the full line in the workspace and guide panels.
+- **Try here** opens a consent dialog and runs one recomputed, allowlisted command in an in-app terminal (60-second timeout, 20 KB output, process-tree cancellation). No arbitrary shell string is accepted and no fix is applied.
+- Web or Desktop launch asks at startup via the launchers; `codeproof desktop .` runs the same loopback server and UI in a native window (optional `.[desktop]` extra). Desktop **Open terminal** displays the command in a new window for review.
+- Localized en/es/fr keys, updated launcher/docs and packaging coverage for `desktop.py`; the CLI/GitHub Action/exit-code contracts are unchanged.
+- 157 passing tests; Ruff, mypy, `node --check`, viewer/i18n/packaging checks and YAML parsing pass.
+
+### v1.6.0 — Switchable local workspace — **delivered**
+- The sidebar repository control opens a localized dialog for a validated local folder or a public HTTPS GitHub repository/branch URL. Desktop mode adds a native folder picker.
+- Local paths are strictly resolved and constrained to the startup folder, user home or repeatable `--repo-root` values; `--clones-dir` moves GitHub clones. Each root has its own policy and history.
+- GitHub cloning uses a parsed argv (no shell), explicit network consent, no credential prompt, a 180-second timeout and 8 KB output cap. After cloning, the scan dialog opens for the new repository.
+- Both new endpoints require the workspace token and matching Origin; repository changes are serialized against scans and local commands. Web and desktop expose identical controls and features.
+- Updated en/es/fr catalogs, accessibility hooks, launcher/CLI docs, compatibility contract and tests; CLI/GitHub Action/exit-code contracts are unchanged.
+- 174 passing tests; Ruff, mypy, `node --check`, viewer/i18n/packaging checks and YAML parsing pass.
+
+## Status notes
+
+- "Delivered" items are present in the current tree. Remaining items are planned, not promised dates.
+- Model-backed assistance is not claimed in v1.1; it would need an explicit provider, consent, citation policy and cost/privacy review before entering the roadmap.
+- Hosted team edition (auth, queues, multi-tenant storage) needs separate product demand and a security design; it is not scheduled.
+- See `docs/audit.md` for engineering limits and the recommended scaling sequence.

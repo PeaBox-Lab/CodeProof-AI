@@ -1,8 +1,11 @@
+import hashlib
+import json
 from html import escape
 from pathlib import Path
 from typing import Any
 
-from .models import ScanReport, Status
+from .advice import actions_for
+from .models import Finding, ScanReport, Status
 
 
 def cell(value):
@@ -15,6 +18,118 @@ def cell(value):
     )
 
 
+def migrate_report(data: str | dict) -> dict:
+    """Upgrade a stored JSON report to the current schema version."""
+    report = json.loads(data) if isinstance(data, str) else dict(data)
+    version = str(report.get("schema_version", "1.0"))
+    if version == "1.0":
+        report["schema_version"] = "1.1"
+        report.setdefault("severity_gate", "off")
+        report.setdefault("severity_blocked", False)
+        report.setdefault("blocking_findings", [])
+        report.setdefault("source_revision", None)
+        report.setdefault("tool_versions", {})
+        report.setdefault("policy", None)
+        report.setdefault("policy_pack", None)
+    elif version != "1.1":
+        raise ValueError(f"Unsupported report schema: {version}")
+    return report
+
+
+def report_from_json(data: str | dict) -> ScanReport:
+    """Validate a stored report, migrating older schema versions in memory."""
+    return ScanReport.model_validate(migrate_report(data))
+
+
+def finding_identity(tool: str, finding: Finding) -> str:
+    """Stable identity that survives a line move or a severity reclassification."""
+    payload = {
+        "tool": tool,
+        "rule": finding.rule,
+        "path": finding.path,
+        "message": " ".join(str(finding.message).split()).lower(),
+    }
+    raw = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _comparison_entries(report: ScanReport) -> dict[str, dict[str, Any]]:
+    entries: dict[str, dict[str, Any]] = {}
+    occurrences: dict[str, int] = {}
+    for check in report.results:
+        for finding in check.findings:
+            fingerprint = finding_identity(check.name, finding)
+            # Repeated identical findings would otherwise overwrite each other.
+            # An occurrence suffix keeps them distinct while still matching a
+            # finding that moves to a different line.
+            index = occurrences.get(fingerprint, 0)
+            occurrences[fingerprint] = index + 1
+            identity = fingerprint if index == 0 else f"{fingerprint}#{index}"
+            entries[identity] = {
+                "identity": identity,
+                "tool": check.name,
+                "level": finding.level,
+                "rule": finding.rule,
+                "path": finding.path,
+                "line": finding.line,
+                "message": finding.message,
+            }
+    return entries
+
+
+def compare_reports(before: ScanReport, after: ScanReport) -> dict[str, Any]:
+    """Compare two saved reports without rerunning any checks.
+
+    Findings are matched by a stable fingerprint of tool, rule, path and
+    normalized message. Line numbers and severity are reported as changes,
+    not as a brand-new finding plus a resolved one.
+    """
+    old, new = _comparison_entries(before), _comparison_entries(after)
+
+    def order(entry: dict[str, Any]):
+        return (
+            entry["tool"],
+            entry["path"] or "",
+            entry["line"] or 0,
+            entry["rule"] or "",
+            entry["message"],
+        )
+
+    added = sorted((new[key] for key in new if key not in old), key=order)
+    resolved = sorted((old[key] for key in old if key not in new), key=order)
+    changed = []
+    for key in sorted(new.keys() & old.keys()):
+        previous, current = old[key], new[key]
+        differences: dict[str, Any] = {}
+        if previous["line"] != current["line"]:
+            differences["line"] = {"before": previous["line"], "after": current["line"]}
+        if previous["level"] != current["level"]:
+            differences["level"] = {
+                "before": previous["level"],
+                "after": current["level"],
+            }
+        if differences:
+            changed.append({**current, "changes": differences})
+
+    def signature(report: ScanReport):
+        return [
+            (check.name, check.weight, check.required, report.fail_under)
+            for check in report.results
+        ]
+
+    return {
+        "score_delta": round(after.score - before.score, 2),
+        "added": added,
+        "resolved": resolved,
+        "changed": changed,
+        "configuration_changed": signature(before) != signature(after),
+        "source_revision_changed": before.source_revision != after.source_revision,
+        "identity_method": "tool+rule+path+normalized-message",
+        "before": before,
+        "after": after,
+    }
+
+
 def markdown(report: ScanReport):
     rows = [
         "| Check | Status | Required | Weight | Duration | Summary |",
@@ -25,11 +140,34 @@ def markdown(report: ScanReport):
             f"| {cell(result.name)} | {result.status.value} | {'yes' if result.required else 'no'} | "
             f"{result.weight:g} | {result.duration_seconds:.2f}s | {cell(result.summary)} |"
         )
+    gate = f" · severity gate {report.severity_gate}"
+    if report.severity_blocked:
+        gate += " (BLOCKED)"
     text = (
         f"# CodeProof: {cell(report.project)}\n\n**Score:** {report.score}/100 ({report.grade})  \n"
-        f"**Policy:** {'PASS' if report.policy_passed else 'FAIL'} · threshold {report.fail_under:g}\n\n"
+        f"**Policy:** {'PASS' if report.policy_passed else 'FAIL'} · threshold {report.fail_under:g}{gate}\n\n"
         + "\n".join(rows)
     )
+    plan = actions_for(report)
+    text += f"\n\n## What to do next\n\n{cell(plan['headline'])}\n"
+    if plan["actions"]:
+        for index, action in enumerate(plan["actions"][:5], 1):
+            text += (
+                f"\n### {index}. {cell(action['title'])} ({action['priority']})\n\n"
+                f"- Why: {cell(action['why'])}\n"
+            )
+            for item in action["evidence"][:3]:
+                text += f"  - Evidence: {cell(item)}\n"
+            for command in action["commands"][:2]:
+                text += f"  - Try: `{cell(command)}`\n"
+            text += f"- Impact: {cell(action['impact'])}\n"
+    else:
+        text += "\nNo blocking action from the configured gates. Review the evidence with your team.\n"
+    text += f"\n_{cell(plan['note'])}_\n"
+    if report.blocking_findings:
+        text += "\n\n## Severity blockers\n" + "\n".join(
+            "- " + cell(item) for item in report.blocking_findings
+        )
     for result in report.results:
         if result.findings:
             text += f"\n\n## {cell(result.name)} findings\n"
@@ -52,7 +190,7 @@ def markdown(report: ScanReport):
     )
 
 
-def html(report: ScanReport):
+def html(report: ScanReport, baseline: ScanReport | None = None):
     cards = []
     for result in report.results:
         findings = "".join(
@@ -86,6 +224,31 @@ def html(report: ScanReport):
             f'<div class="check-body"><p class="muted">Policy weight: {result.weight:g}</p>{detail or "<p>No additional evidence.</p>"}</div>'
             "</details></article>"
         )
+    plan = actions_for(report)
+    next_items = []
+    for index, action in enumerate(plan["actions"][:5], 1):
+        evidence = "".join(
+            f"<li>{escape(item)}</li>" for item in action["evidence"][:3]
+        )
+        commands = "".join(
+            f"<code>{escape(command)}</code>" for command in action["commands"][:2]
+        )
+        next_items.append(
+            f'<article class="next-item"><span class="next-rank" aria-hidden="true">{index}</span>'
+            f"<div><h3>{escape(action['title'])}</h3><p>{escape(action['why'])}</p>"
+            + (f"<ul>{evidence}</ul>" if evidence else "")
+            + (f'<div class="next-commands">{commands}</div>' if commands else "")
+            + f'<p class="muted">Impact: {escape(action["impact"])}</p></div></article>'
+        )
+    next_html = (
+        f'<p class="next-headline">{escape(plan["headline"])}</p>'
+        f'<p class="muted">{escape(plan["note"])}</p>'
+        + (
+            "".join(next_items)
+            if next_items
+            else "<p>No blocking action from the configured gates.</p>"
+        )
+    )
     template = (
         Path(__file__).with_name("report_template.html").read_text(encoding="utf-8")
     )
@@ -104,23 +267,54 @@ def html(report: ScanReport):
         "policy": "Passed" if report.policy_passed else "Failed",
         "policy_class": "passed" if report.policy_passed else "failed",
         "threshold": f"{report.fail_under:g}",
+        "severity": (
+            f"{report.severity_gate}"
+            + (" · blocked" if report.severity_blocked else "")
+        ),
         "passed": str(passed),
         "total": str(len(report.results)),
         "attention": str(attention),
         "findings": str(sum(len(result.findings) for result in report.results)),
+        "next": next_html,
         "cards": "".join(cards),
         "limitations": "".join(
             f"<li>{escape(item)}</li>" for item in report.limitations
         ),
         "version": escape(report.codeproof_version),
     }
+    # The viewer carries its own data so a single HTML file works offline.
+    # Unicode-escaping markup keeps untrusted tool output from closing the
+    # script tag or being mistaken for HTML by a reader.
+    comparison = compare_reports(baseline, report) if baseline is not None else None
+    payload = {
+        "kind": "codeproof-viewer-data",
+        "schema_version": "1.0",
+        "report": json.loads(report.model_dump_json()),
+        "advice": plan,
+        "baseline": json.loads(baseline.model_dump_json()) if baseline else None,
+        "comparison": (
+            {
+                key: value
+                for key, value in comparison.items()
+                if key not in ("before", "after")
+            }
+            if comparison
+            else None
+        ),
+    }
+    serialized = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
+    replacements["data"] = (
+        serialized.replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+    )
     # One replacement pass prevents report text from being interpreted as template tokens.
     import re
 
     return re.sub(r"@@(\w+)@@", lambda match: replacements[match[1]], template)
 
 
-def write(report: ScanReport, out: Path, fmt: str):
+def write(report: ScanReport, out: Path, fmt: str, baseline: ScanReport | None = None):
     if fmt not in {"all", "json", "markdown", "html", "sarif"}:
         raise ValueError(f"Unsupported report format: {fmt}")
     out.mkdir(parents=True, exist_ok=True)
@@ -128,7 +322,7 @@ def write(report: ScanReport, out: Path, fmt: str):
     renderers = {
         "json": ("json", lambda: report.model_dump_json(indent=2)),
         "markdown": ("md", lambda: markdown(report)),
-        "html": ("html", lambda: html(report)),
+        "html": ("html", lambda: html(report, baseline)),
     }
     for name, (suffix, render) in renderers.items():
         if fmt in ("all", name):

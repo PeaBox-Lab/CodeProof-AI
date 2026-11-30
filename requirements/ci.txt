@@ -1,0 +1,18 @@
+# Direct dependency pins for CI, the GitHub Action and packaging smoke tests.
+# These are constraints, not a full transitive lock: pip still resolves transitive
+# packages with environment markers across Python 3.10-3.13.
+# Update cadence: weekly Dependabot PRs, plus a monthly manual range review.
+pip==25.0.1
+typer==0.28.0
+rich==14.3.4
+pydantic==2.14.3
+PyYAML==6.0.3
+pytest==8.4.2
+ruff==0.17.4
+mypy==1.20.2
+bandit==1.9.4
+semgrep==1.184.0
+pip-audit==2.10.1
+types-PyYAML==6.0.12.20261103
+build==1.6.1
+hatchling==1.33.0

@@ -1,0 +1,32 @@
+name: Compatibility
+
+# Weekly canary for supported Python versions and pinned checker toolchain.
+# Dependabot opens weekly constraint PRs; this workflow detects upstream drift.
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install pinned toolchain
+        run: |
+          python -m pip install --upgrade "pip==25.0.1"
+          python -m pip install -e ".[dev]" -c requirements/ci.txt
+      - name: Checker integration and compatibility contracts
+        run: pytest -q tests/test_compatibility.py tests/test_contract.py tests/test_packaging.py

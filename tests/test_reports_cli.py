@@ -34,7 +34,7 @@ def test_report_escapes_untrusted_evidence(tmp_path):
         json.loads((tmp_path / "reports/codeproof-report.json").read_text())[
             "schema_version"
         ]
-        == "1.0"
+        == "1.1"
     )
 
 

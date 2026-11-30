@@ -1,11 +1,16 @@
-from concurrent.futures import ThreadPoolExecutor
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__
-from .adapters import run
+from .config import SEVERITY_RANK, normalize_severity
+from .extensions import (
+    AdapterContext,
+    get_runner,
+    registry,
+)
 from .models import CheckResult, ScanReport, Status
+from .process import run_bounded
 
 
 def grade(x: float) -> str:
@@ -24,13 +29,11 @@ def grade(x: float) -> str:
 
 def _git_revision(root: Path) -> str | None:
     try:
-        cp = subprocess.run(
+        cp = run_bounded(
             ["git", "rev-parse", "--short", "HEAD"],
             cwd=root,
-            check=False,
-            text=True,
-            capture_output=True,
             timeout=2,
+            max_output_bytes=4096,
         )
         if cp.returncode == 0:
             value = (cp.stdout or "").strip()
@@ -49,12 +52,10 @@ def _tool_version(name: str) -> str | None:
     if not path:
         return None
     try:
-        cp = subprocess.run(
+        cp = run_bounded(
             [name, "--version"],
-            check=False,
-            text=True,
-            capture_output=True,
             timeout=2,
+            max_output_bytes=4096,
         )
         output = (cp.stdout or cp.stderr or "").strip()
         if output:
@@ -64,7 +65,36 @@ def _tool_version(name: str) -> str | None:
     return None
 
 
-def scan(root, cfg, fail_under=None, jobs=None):
+def run(name, root, cfg, timeout, sources, tests, max_output_bytes):
+    """Dispatch one check through the published adapter contract."""
+    adapter = registry.require(name)
+    try:
+        result = adapter.run(
+            AdapterContext(
+                root=root,
+                config=cfg,
+                timeout=timeout,
+                sources=tuple(sources),
+                tests=tuple(tests),
+                max_output_bytes=max_output_bytes,
+            )
+        )
+    except Exception as exc:
+        # A broken or hostile adapter becomes evidence, not a crashed scan.
+        return CheckResult(
+            name=name,
+            status=Status.error,
+            summary=f"Adapter failed: {str(exc)[:500]}",
+            evidence={"adapter_error": True},
+        )
+    if result.name != name:
+        raise ValueError(
+            f"Adapter '{name}' returned a result named '{result.name}'; evidence must match the policy check"
+        )
+    return result
+
+
+def scan(root, cfg, fail_under=None, jobs=None, cache=None, policy_pack=None):
     threshold = cfg.fail_under if fail_under is None else fail_under
     workers = cfg.jobs if jobs is None else jobs
     if not 0 <= threshold <= 100:
@@ -72,17 +102,46 @@ def scan(root, cfg, fail_under=None, jobs=None):
     if not 1 <= workers <= 8:
         raise ValueError("jobs must be between 1 and 8")
     selected = [(name, check) for name, check in cfg.checks.items() if check.enabled]
+    use_cache = cfg.cache_enabled if cache is None else bool(cache)
+
+    # Tool versions and the workspace hash are inputs to the cache key, so
+    # compute them once rather than once per check.
+    tool_versions = {name: _tool_version(name) for name, _ in selected}
+    workspace_hash = None
+    if use_cache:
+        from .cache import workspace_fingerprint
+
+        workspace_hash = workspace_fingerprint(root, cfg)
+    cached_names: list[str] = []
 
     def execute(item):
         name, check = item
-        result = run(
-            name,
-            root,
-            check.config,
-            cfg.timeout_seconds,
-            cfg.source_paths,
-            cfg.test_paths,
-        )
+        key = None
+        result = None
+        adapter = registry.require(name)
+        if use_cache and adapter.cacheable:
+            from .cache import load_result, result_key, save_result
+
+            key = result_key(
+                root, cfg, name, check, tool_versions.get(name), workspace_hash
+            )
+            result = load_result(root, key)
+            if result is not None:
+                result = result.model_copy(deep=True)
+                result.evidence = {**result.evidence, "cached": True}
+                cached_names.append(name)
+        if result is None:
+            result = run(
+                name,
+                root,
+                check.config,
+                cfg.timeout_seconds,
+                cfg.source_paths,
+                cfg.test_paths,
+                cfg.max_output_bytes,
+            )
+            if key is not None:
+                save_result(root, key, result)
         if check.max_findings is not None and len(result.findings) > check.max_findings:
             omitted = len(result.findings) - check.max_findings
             result.findings = result.findings[: check.max_findings]
@@ -93,9 +152,8 @@ def scan(root, cfg, fail_under=None, jobs=None):
         result.required = name in cfg.required_tools
         return result
 
-    # map preserves policy order even when workers finish out of order.
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(execute, selected))
+    # The runner preserves policy order even when workers finish out of order.
+    results = get_runner().run(selected, execute, workers)
     for name in dict.fromkeys(cfg.required_tools):
         if not any(result.name == name for result in results):
             results.append(
@@ -129,15 +187,59 @@ def scan(root, cfg, fail_under=None, jobs=None):
         limitations.append(
             "Optional checks excluded from score: " + ", ".join(unavailable)
         )
+    if cached_names:
+        limitations.append(
+            "Reused cached results for "
+            + ", ".join(sorted(set(cached_names)))
+            + "; pip-audit and semgrep always run fresh."
+        )
     if denominator == 0:
         limitations.append(
             "No weighted checks contributed evidence; policy cannot pass."
         )
-    tool_versions = {}
-    for result in results:
-        version = _tool_version(result.name)
-        if version:
-            tool_versions[result.name] = version
+    if policy_pack:
+        limitations.append(
+            "Policy pack provenance was checked by SHA-256 checksum only; it is "
+            "not a signature or an identity guarantee."
+        )
+    report_tool_versions = {
+        result.name: version
+        for result in results
+        if (version := tool_versions.get(result.name))
+    }
+    for name in getattr(cfg, "plugins", []):
+        adapter = registry.get(name)
+        if adapter is not None:
+            try:
+                version = adapter.version()
+            except Exception:
+                version = None
+            if version:
+                report_tool_versions[name] = version
+
+    # A severity gate is independent of the weighted score: a high-severity
+    # finding cannot be averaged away by unrelated passing checks.
+    gate = SEVERITY_RANK.get(cfg.severity_gate, 0)
+    blocking = []
+    if gate:
+        for result in results:
+            for finding in result.findings:
+                level = normalize_severity(finding.level)
+                if SEVERITY_RANK.get(level, 2) >= gate:
+                    location = finding.path or "no file"
+                    if finding.line:
+                        location += f":{finding.line}"
+                    blocking.append(
+                        f"{result.name} · {finding.rule or level} · {location}: "
+                        f"{finding.message}"
+                    )
+    severity_blocked = bool(blocking)
+    if severity_blocked:
+        limitations.append(
+            f"Severity gate '{cfg.severity_gate}' blocked policy: "
+            f"{len(blocking)} finding(s) at or above the configured level."
+        )
+
     return ScanReport(
         project=root.name,
         target=str(root),
@@ -145,11 +247,18 @@ def scan(root, cfg, fail_under=None, jobs=None):
         codeproof_version=__version__,
         score=round(score, 2),
         grade=grade(score),
-        policy_passed=score >= threshold and required_ok and denominator > 0,
+        policy_passed=score >= threshold
+        and required_ok
+        and denominator > 0
+        and not severity_blocked,
         fail_under=threshold,
         results=results,
         limitations=limitations,
         source_revision=_git_revision(root),
-        tool_versions=tool_versions,
+        tool_versions=report_tool_versions,
         policy=cfg.model_dump(mode="json"),
+        policy_pack=policy_pack,
+        severity_gate=cfg.severity_gate,
+        severity_blocked=severity_blocked,
+        blocking_findings=blocking,
     )

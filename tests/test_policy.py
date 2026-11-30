@@ -45,7 +45,7 @@ def test_explicit_missing_policy(tmp_path):
         load(tmp_path, Path("missing.yml"))
 
 
-def result(name, root, cfg, timeout, sources, tests):
+def result(name, root, cfg, timeout, sources, tests, *args):
     return CheckResult(name=name, status=Status.passed)
 
 

@@ -1,5 +1,6 @@
 """Validated scan policies, with partial files layered over safe defaults."""
 
+import re
 from pathlib import Path
 from typing import Literal
 
@@ -24,7 +25,7 @@ TOOL_INFO = {
     ),
     "pip-audit": (
         "Dependencies",
-        "Audits requirements.txt against vulnerability services",
+        "Audits dependency lockfiles against vulnerability services",
         "audit",
     ),
     "coverage": (
@@ -33,6 +34,43 @@ TOOL_INFO = {
         None,
     ),
 }
+
+# Canonical vocabulary used by every adapter and by the severity gate.
+# Unknown tool severities are treated as warnings, never silently promoted.
+SEVERITY_LEVELS = ("info", "low", "medium", "warning", "high", "error", "critical")
+SEVERITY_ALIASES = {
+    "note": "info",
+    "information": "info",
+    "info": "info",
+    "low": "low",
+    "minor": "low",
+    "medium": "medium",
+    "moderate": "medium",
+    "warning": "warning",
+    "warn": "warning",
+    "high": "high",
+    "major": "high",
+    "severe": "high",
+    "error": "error",
+    "critical": "critical",
+    "fatal": "critical",
+}
+
+SEVERITY_RANK = {
+    "info": 0,
+    "low": 1,
+    "warning": 2,
+    "medium": 2,
+    "high": 3,
+    "error": 3,
+    "critical": 4,
+}
+
+
+def normalize_severity(value: str | None) -> str:
+    """Map a tool-specific severity label to the canonical vocabulary."""
+    key = str(value or "").strip().lower()
+    return SEVERITY_ALIASES.get(key, "warning")
 
 
 class CheckConfig(BaseModel):
@@ -51,12 +89,22 @@ class Config(BaseModel):
     test_paths: list[str] = Field(default_factory=lambda: ["tests"])
     timeout_seconds: int = Field(default=300, ge=1)
     jobs: int = Field(default=1, ge=1, le=8)
+    cache_enabled: bool = False
+    max_output_bytes: int = Field(default=2_000_000, ge=1024)
     required_tools: list[str] = Field(default_factory=lambda: ["ruff", "pytest"])
+    severity_gate: Literal["off", "medium", "high", "critical"] = "off"
+    plugins: list[str] = Field(default_factory=list)
     checks: dict[str, CheckConfig] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def valid_policy(self):
-        unknown = (set(self.checks) | set(self.required_tools)) - TOOL_INFO.keys()
+        if len(self.plugins) != len(set(self.plugins)):
+            raise ValueError("plugins must not contain duplicate names")
+        for name in self.plugins:
+            if not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", name):
+                raise ValueError(f"Invalid plugin name: {name}")
+        allowed = set(TOOL_INFO) | set(self.plugins)
+        unknown = (set(self.checks) | set(self.required_tools)) - allowed
         if unknown:
             raise ValueError("Unknown tools: " + ", ".join(sorted(unknown)))
         if not self.source_paths or not self.test_paths:
@@ -76,6 +124,75 @@ DEFAULT = Config(
         "semgrep": CheckConfig(weight=15, config="auto"),
     }
 )
+
+# Presets are intentional policy choices, not masks. They replace required gates
+# so new users never see a confusing "required tool disabled" failure.
+PRESETS: dict[str, dict] = {
+    "fast": {
+        "label": "Fast feedback",
+        "description": "Pre-commit static checks with no code execution.",
+        "weights": {"syntax": 10, "ruff": 40, "mypy": 50},
+        "required": ["ruff"],
+        "fail_under": 70,
+        "severity_gate": "off",
+    },
+    "balanced": {
+        "label": "Balanced",
+        "description": "Everyday quality gate: lint, types, tests and security.",
+        "weights": {
+            "syntax": 10,
+            "ruff": 20,
+            "mypy": 20,
+            "pytest": 40,
+            "bandit": 10,
+        },
+        "required": ["ruff", "pytest"],
+        "fail_under": 70,
+        "severity_gate": "high",
+    },
+    "strict": {
+        "label": "Strict release",
+        "description": "All checks plus coverage, with high-severity findings blocking.",
+        "weights": {
+            "syntax": 5,
+            "ruff": 15,
+            "mypy": 20,
+            "pytest": 30,
+            "bandit": 10,
+            "semgrep": 10,
+            "coverage": 10,
+        },
+        "required": ["ruff", "pytest", "mypy"],
+        "fail_under": 85,
+        "severity_gate": "high",
+    },
+    "security": {
+        "label": "Security review",
+        "description": "Security patterns and dependency advisories.",
+        "weights": {"syntax": 10, "bandit": 30, "semgrep": 30, "pip-audit": 30},
+        "required": ["bandit"],
+        "fail_under": 70,
+        "severity_gate": "high",
+    },
+}
+
+
+def preset_config(name: str, base: Config | None = None) -> Config:
+    """Return a per-run config for a named preset without mutating the base."""
+    if name not in PRESETS:
+        raise ValueError(f"Unknown preset: {name}. Choose from: {', '.join(PRESETS)}")
+    preset = PRESETS[name]
+    cfg = (base or DEFAULT).model_copy(deep=True)
+    for check in cfg.checks.values():
+        check.enabled = False
+    for tool, weight in preset["weights"].items():
+        check = cfg.checks.setdefault(tool, CheckConfig())
+        check.enabled = True
+        check.weight = weight
+    cfg.required_tools = list(preset["required"])
+    cfg.fail_under = preset["fail_under"]
+    cfg.severity_gate = preset["severity_gate"]
+    return cfg
 
 
 def load(root: Path, explicit: Path | None = None) -> Config:
@@ -98,4 +215,36 @@ def load(root: Path, explicit: Path | None = None) -> Config:
         if not isinstance(settings, dict):
             raise TypeError(f"Check {name} must be a YAML mapping")
         checks[name] = {**checks.get(name, {}), **settings}
-    return Config.model_validate({**defaults, **data, "checks": checks})
+    cfg = Config.model_validate({**defaults, **data, "checks": checks})
+    # Plugin code is installed package code, never repository code. Resolve only
+    # names the policy explicitly opts into, so loading remains deterministic.
+    from .extensions import registry
+
+    registry.load_named(cfg.plugins)
+    return cfg
+
+
+def migrate_policy(data: dict) -> dict:
+    """Return a copy of a policy with fields added since 1.0 made explicit.
+
+    This is intentionally additive: no threshold, weight, or required gate is
+    changed. Old files continue to work through ``load`` without rewriting.
+    """
+    if not isinstance(data, dict):
+        raise TypeError("Policy must be a YAML mapping")
+    migrated = dict(data)
+    migrated.setdefault("version", 1)
+    migrated.setdefault("severity_gate", "off")
+    migrated.setdefault("cache_enabled", False)
+    migrated.setdefault("max_output_bytes", 2_000_000)
+    migrated.setdefault("plugins", [])
+    checks = migrated.get("checks", {})
+    if isinstance(checks, dict):
+        clean = {}
+        for name, settings in checks.items():
+            if isinstance(settings, dict):
+                settings = dict(settings)
+                settings.setdefault("max_findings", None)
+            clean[name] = settings
+        migrated["checks"] = clean
+    return migrated

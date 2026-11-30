@@ -1,4 +1,5 @@
 import json
+import sys
 import threading
 import time
 from urllib.error import HTTPError
@@ -8,9 +9,20 @@ import pytest
 
 from codeproof.config import CheckConfig, Config
 from codeproof.core import scan
-from codeproof.models import CheckResult, Finding, Status
+from codeproof.models import CheckResult, Finding, ScanReport, Status
+from codeproof.process import BoundedRun
 from codeproof.reporting import sarif, write
-from codeproof.workspace import ScanRequest, Workspace, make_server, selected_policy
+from codeproof.repositories import GitHubClone, GitHubSpec
+from codeproof.workspace import (
+    CommandRequest,
+    ScanRequest,
+    Workspace,
+    _resolved_argv,
+    make_server,
+    run_advice_command,
+    select_command,
+    selected_policy,
+)
 
 
 def wait_for(workspace):
@@ -159,6 +171,75 @@ def test_http_run_exports_and_assets(api_server):
         assert headers["Cache-Control"] == "no-store"
 
 
+def test_http_advice_endpoint(api_server):
+    workspace, base = api_server
+    assert call(base, "/api/advice")[0] == 404
+    status, data, _ = call(
+        base, "/api/scan", {"profile": "quick"}, {"X-CodeProof-Token": workspace.token}
+    )
+    assert status == 202
+    id_ = json.loads(data)["id"]
+    wait_for(workspace)
+    status, data, _ = call(base, "/api/advice")
+    assert status == 200
+    plan = json.loads(data)
+    assert plan["schema_version"] == "1.0" and plan["generated_at"]
+    assert isinstance(plan["actions"], list)
+    assert json.loads(call(base, f"/api/advice?run={id_}")[1])["headline"]
+    assert call(base, "/api/advice?run=missing")[0] == 404
+
+
+def test_http_insights_endpoint(api_server):
+    workspace, base = api_server
+    assert call(base, "/api/insights")[0] == 404
+    report = ScanReport(
+        project="workspace-insights",
+        target=str(workspace.root),
+        generated_at="2026-01-01T00:00:00+00:00",
+        codeproof_version="test",
+        score=50,
+        grade="C",
+        policy_passed=False,
+        fail_under=80,
+        results=[
+            CheckResult(
+                name="ruff",
+                status=Status.failed,
+                findings=[
+                    Finding(
+                        level="warning",
+                        message="'os' imported but unused",
+                        path="src/app.py",
+                        line=1,
+                        rule="F401",
+                    )
+                ],
+            )
+        ],
+    )
+    with workspace.connect() as db:
+        db.execute(
+            "INSERT INTO runs(id,created,status,profile,report,score,passed,findings) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (
+                "insight-run",
+                "9999",
+                "complete",
+                "quality",
+                report.model_dump_json(),
+                50,
+                0,
+                1,
+            ),
+        )
+    status, data, _ = call(base, "/api/insights?run=insight-run")
+    assert status == 200
+    payload = json.loads(data)
+    assert payload["schema_version"] == "1.0"
+    assert payload["insights"][0]["citations"]
+    assert call(base, "/api/insights?run=missing")[0] == 404
+
+
 def test_sarif_locations_rules_and_all_compatibility(tmp_path):
     report = scan(
         tmp_path,
@@ -192,3 +273,270 @@ def test_sarif_locations_rules_and_all_compatibility(tmp_path):
     assert "locations" not in run["results"][2]
     assert len(write(report, tmp_path / "reports", "all")) == 3
     assert len(write(report, tmp_path / "reports", "sarif")) == 1
+
+
+def saved_command_report(workspace):
+    report = ScanReport(
+        project="command-demo",
+        target=str(workspace.root),
+        generated_at="2026-01-01T00:00:00+00:00",
+        codeproof_version="test",
+        score=50,
+        grade="C",
+        policy_passed=False,
+        fail_under=80,
+        severity_gate="off",
+        results=[
+            CheckResult(
+                name="syntax",
+                status=Status.failed,
+                weight=20,
+                summary="compile error",
+                findings=[
+                    Finding(
+                        level="warning",
+                        message="bad syntax",
+                        path="src/app.py",
+                        line=1,
+                    )
+                ],
+            )
+        ],
+    )
+    with workspace.connect() as db:
+        db.execute(
+            "INSERT INTO runs(id,created,status,profile,report,score,passed,findings) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (
+                "command-run",
+                "9999",
+                "complete",
+                "quality",
+                report.model_dump_json(),
+                50,
+                0,
+                1,
+            ),
+        )
+    return report
+
+
+def test_local_command_selection_is_recomputed_and_allowlisted(root):
+    workspace = Workspace(root)
+    saved_command_report(workspace)
+    spec = select_command(workspace, "command-run", 0, 0)
+    assert spec["command"] == "python -m py_compile src/app.py"
+    assert spec["argv"] == ["python", "-m", "py_compile", "src/app.py"]
+    assert not spec["execution"] and not spec["network"] and not spec["install"]
+    with pytest.raises(KeyError):
+        select_command(workspace, "missing", 0, 0)
+    with pytest.raises(ValueError, match="Action"):
+        select_command(workspace, "command-run", 99, 0)
+    with pytest.raises(ValueError, match="Command"):
+        select_command(workspace, "command-run", 0, 99)
+    with pytest.raises(ValueError, match="allowlist"):
+        _resolved_argv(["rm", "-rf", "/"])
+    with pytest.raises(ValueError, match="python -m"):
+        _resolved_argv(["python", "-c", "print(1)"])
+
+
+def test_local_command_runs_with_bounded_capture(root, monkeypatch):
+    workspace = Workspace(root)
+    saved_command_report(workspace)
+    seen = {}
+
+    def fake_run_bounded(argv, **kwargs):
+        seen["argv"] = argv
+        seen["kwargs"] = kwargs
+        return BoundedRun(stdout="ok\n", stderr="", returncode=0, truncated=False)
+
+    monkeypatch.setattr("codeproof.workspace.run_bounded", fake_run_bounded)
+    result = run_advice_command(
+        workspace, CommandRequest(run="command-run", action=0, command=0)
+    )
+    assert seen["argv"] == [sys.executable, "-m", "py_compile", "src/app.py"]
+    assert seen["kwargs"]["cwd"] == workspace.root
+    assert seen["kwargs"]["timeout"] == 60
+    assert result["exit_code"] == 0 and result["stdout"] == "ok\n"
+    assert result["cwd"] == str(workspace.root)
+
+
+def test_http_command_endpoint_requires_token_and_valid_indices(
+    api_server, monkeypatch
+):
+    workspace, base = api_server
+    saved_command_report(workspace)
+    payload = {"run": "command-run", "action": 0, "command": 0}
+    headers = {"X-CodeProof-Token": workspace.token}
+    assert call(base, "/api/command", payload)[0] == 403
+    assert (
+        call(
+            base,
+            "/api/command",
+            payload,
+            {**headers, "Origin": "https://attacker.test"},
+        )[0]
+        == 403
+    )
+    assert (
+        call(base, "/api/command", {**payload, "argv": ["rm", "-rf", "/"]}, headers)[0]
+        == 400
+    )
+    assert call(base, "/api/command", {**payload, "run": "missing"}, headers)[0] == 404
+    assert call(base, "/api/command", {**payload, "action": 99}, headers)[0] == 400
+    monkeypatch.setattr(
+        "codeproof.workspace.run_bounded",
+        lambda argv, **kwargs: BoundedRun(stdout="done", stderr="", returncode=0),
+    )
+    status, data, _ = call(base, "/api/command", payload, headers)
+    assert status == 200 and json.loads(data)["stdout"] == "done"
+
+
+def test_http_advice_includes_full_commands(api_server):
+    workspace, base = api_server
+    saved_command_report(workspace)
+    plan = json.loads(call(base, "/api/advice?run=command-run")[1])
+    spec = plan["actions"][0]["command_details"][0]
+    assert spec["command"] == "python -m py_compile src/app.py"
+    assert spec["full_command"].startswith("cd ")
+    assert spec["full_command"].endswith("python -m py_compile src/app.py")
+
+
+def switchable_repo(path, name):
+    path.mkdir(parents=True, exist_ok=True)
+    (path / ".codeproof.yml").write_text(
+        "required_tools: []\nsource_paths: [src]\nchecks:\n  syntax: {enabled: true}\n"
+    )
+    (path / "src").mkdir(exist_ok=True)
+    (path / "src" / "app.py").write_text(f"# {name}\n")
+    return path
+
+
+def test_local_repository_switch_uses_separate_history(root):
+    workspace = Workspace(root, allowed_roots=[root])
+    workspace.start(ScanRequest(profile="quick"))
+    wait_for(workspace)
+    assert len(workspace.history()) == 1
+    other = switchable_repo(root / "second", "second")
+    metadata = workspace.use_local_path(str(other))
+    assert metadata["target"] == str(other.resolve())
+    assert workspace.root == other.resolve()
+    assert workspace.history() == []
+    assert str(root.resolve()) in metadata["repository_roots"]
+    outside = switchable_repo(root.parent / "outside", "outside")
+    with pytest.raises(ValueError, match="allowed root"):
+        workspace.use_local_path(str(outside))
+
+
+def test_github_repository_switch_is_bounded(root, monkeypatch):
+    workspace = Workspace(root)
+    destination = switchable_repo(root.parent / "clones" / "owner--repo", "clone")
+    spec = GitHubSpec("owner", "repo", None, "https://github.com/owner/repo.git")
+    seen = {}
+
+    def fake_clone(value, clone_root):
+        seen["value"] = value
+        seen["clone_root"] = clone_root
+        return GitHubClone(spec, destination, "cloned", False)
+
+    monkeypatch.setattr("codeproof.workspace.clone_github_repository", fake_clone)
+    result = workspace.clone_from_github("https://github.com/owner/repo")
+    assert seen == {
+        "value": "https://github.com/owner/repo",
+        "clone_root": workspace.clone_root,
+    }
+    assert result["target"] == str(destination.resolve())
+    assert result["clone"]["url"] == spec.clone_url
+    assert result["clone"]["output"] == "cloned"
+    assert workspace.history() == []
+
+
+def test_repository_switch_is_blocked_while_scan_runs(root, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+
+    def slow(*args):
+        started.set()
+        release.wait(5)
+        raise ValueError("stopped")
+
+    monkeypatch.setattr("codeproof.workspace.scan", slow)
+    workspace = Workspace(root)
+    workspace.start(ScanRequest(profile="quick"))
+    assert started.wait(1)
+    other = switchable_repo(root / "busy", "busy")
+    with pytest.raises(RuntimeError, match="current scan"):
+        workspace.use_local_path(str(other))
+    release.set()
+    wait_for(workspace)
+
+
+def test_repository_switch_is_blocked_while_local_command_runs(root, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+
+    def slow_run(*args, **kwargs):
+        started.set()
+        release.wait(5)
+        return BoundedRun(stdout="ok\n", stderr="", returncode=0)
+
+    monkeypatch.setattr("codeproof.workspace.run_bounded", slow_run)
+    workspace = Workspace(root)
+    saved_command_report(workspace)
+    outcome = {}
+
+    def invoke():
+        try:
+            run_advice_command(
+                workspace, CommandRequest(run="command-run", action=0, command=0)
+            )
+        except Exception as exc:  # captured for a deterministic assertion
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=invoke)
+    thread.start()
+    assert started.wait(1)
+    other = switchable_repo(root / "busy-command", "busy-command")
+    with pytest.raises(RuntimeError, match="local command"):
+        workspace.use_local_path(str(other))
+    release.set()
+    thread.join(2)
+    assert not thread.is_alive()
+    assert "error" not in outcome
+
+
+def test_http_repository_endpoints_require_token_consent_and_valid_paths(api_server):
+    workspace, base = api_server
+    other = switchable_repo(workspace.root / "http-switch", "http")
+    payload = {"path": str(other)}
+    headers = {"X-CodeProof-Token": workspace.token}
+    assert call(base, "/api/repository/local", payload)[0] == 403
+    assert (
+        call(
+            base,
+            "/api/repository/local",
+            payload,
+            {**headers, "Origin": "https://attacker.test"},
+        )[0]
+        == 403
+    )
+    assert (
+        call(base, "/api/repository/local", {**payload, "extra": 1}, headers)[0] == 400
+    )
+    assert (
+        call(base, "/api/repository/local", {"path": "missing-folder"}, headers)[0]
+        == 400
+    )
+    status, data, _ = call(base, "/api/repository/local", payload, headers)
+    assert status == 200
+    assert json.loads(data)["target"] == str(other.resolve())
+    assert json.loads(call(base, "/api/runs")[1]) == []
+    github = {"url": "https://github.com/owner/repo"}
+    assert call(base, "/api/repository/github", github, headers)[0] == 400
+    assert (
+        call(
+            base,
+            "/api/repository/github",
+            {**github, "allow_network": True, "argv": ["rm"]},
+            headers,
+        )[0]
+        == 400
+    )

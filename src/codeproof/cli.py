@@ -1,23 +1,66 @@
+import csv
+import io
 import json
+import re
 import shutil
+import textwrap
 from enum import Enum
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 import yaml
 from rich.console import Console
 from rich.table import Table
 
-from .config import DEFAULT, TOOL_INFO, CheckConfig, load
+from . import templates as template_mod
+from .advice import actions_for
+from .changes import git_changes, scope_report
+from .config import (
+    DEFAULT,
+    PRESETS,
+    TOOL_INFO,
+    CheckConfig,
+    Config,
+    load,
+    migrate_policy,
+    preset_config,
+)
 from .core import scan as execute
 from .discovery import generate, symbols
-from .reporting import write
+from .evidence import BundleArtifact
+from .evidence import add_artifact as add_bundle_artifact
+from .evidence import create as create_bundle
+from .evidence import provenance as bundle_provenance
+from .evidence import read as read_bundle
+from .evidence import to_json as bundle_to_json
+from .extensions import ENTRY_POINT_GROUP, EXTENSION_API_VERSION, registry
+from .insights import insights_for
+from .models import ScanReport
+from .monorepo import aggregate as aggregate_projects
+from .monorepo import projects_for
+from .monorepo import write as write_workspace
+from .policy_packs import create as create_policy_pack
+from .policy_packs import provenance as pack_provenance
+from .policy_packs import read as read_policy_pack
+from .policy_packs import to_json as pack_to_json
+from .reporting import cell, compare_reports, markdown, report_from_json, write
+from .workspace import read_history
 
 app = typer.Typer(
     no_args_is_help=True,
-    help="Evidence-backed Python repository checks. Start with doctor or init.",
+    help="Evidence-backed Python repository checks. Start with quickstart.",
 )
+pack_app = typer.Typer(
+    no_args_is_help=True,
+    help="Create and verify checksum-bearing policy packs.",
+)
+app.add_typer(pack_app, name="pack")
+bundle_app = typer.Typer(
+    no_args_is_help=True,
+    help="Create and verify portable, checksum-bearing evidence bundles.",
+)
+app.add_typer(bundle_app, name="bundle")
 console = Console()
 
 
@@ -29,6 +72,20 @@ class Format(str, Enum):
     sarif = "sarif"
 
 
+class Preset(str, Enum):
+    fast = "fast"
+    balanced = "balanced"
+    strict = "strict"
+    security = "security"
+
+
+class WorkspaceFormat(str, Enum):
+    all = "all"
+    json = "json"
+    markdown = "markdown"
+    html = "html"
+
+
 def policy(root: Path, config: Path | None = None):
     if not root.is_dir():
         raise typer.BadParameter(f"Repository directory does not exist: {root}")
@@ -38,6 +95,69 @@ def policy(root: Path, config: Path | None = None):
         raise typer.BadParameter(f"Invalid policy: {exc}") from exc
 
 
+def read_report(path: Path) -> ScanReport:
+    try:
+        return report_from_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError) as exc:
+        raise typer.BadParameter(f"Cannot read report {path}: {exc}") from exc
+
+
+def load_policy_pack(path: Path) -> tuple[Config, dict[str, Any], Any]:
+    """Read a verified pack, validate its policy, and load explicitly named plugins."""
+    target = path.resolve()
+    try:
+        pack = read_policy_pack(target)
+        config = Config.model_validate(pack.policy)
+        registry.load_named(config.plugins)
+    except (OSError, ValueError, TypeError) as exc:
+        raise typer.BadParameter(f"Cannot use policy pack {path}: {exc}") from exc
+    return config, pack_provenance(pack, target), pack
+
+
+def print_report(report: ScanReport):
+    table = Table("Check", "Status", "Required", "Time", "Summary")
+    for result in report.results:
+        table.add_row(
+            result.name,
+            result.status.value,
+            "yes" if result.required else "no",
+            f"{result.duration_seconds:.2f}s",
+            result.summary,
+        )
+    console.print(table)
+    console.print(
+        f"Score {report.score}/100 ({report.grade}); policy "
+        f"{'PASS' if report.policy_passed else 'FAIL'} (threshold {report.fail_under:g})"
+    )
+    if report.severity_blocked:
+        console.print(
+            f"Severity gate '{report.severity_gate}' blocked policy with "
+            f"{len(report.blocking_findings)} finding(s)."
+        )
+
+
+def print_next_actions(
+    report: ScanReport, report_path: Path | None = None, limit: int = 3
+) -> None:
+    """Show a short, evidence-backed to-do list after a scan."""
+    plan = actions_for(report)
+    actions = plan["actions"][:limit]
+    target = str(report_path) if report_path else "REPORT.json"
+    if not actions:
+        console.print(
+            "Next: no blocking action; review the remaining evidence with your team.",
+            markup=False,
+        )
+        console.print(f"  Full plan: codeproof next {target} --limit 20", markup=False)
+        return
+    console.print("\nNext actions (derived from this report):", markup=False)
+    for action in actions:
+        console.print(f"  • {action['title']} — {action['impact']}", markup=False)
+        if action["commands"]:
+            console.print(f"    $ {action['commands'][0]}", markup=False)
+    console.print(f"  Full plan: codeproof next {target} --limit 20", markup=False)
+
+
 @app.command()
 def tools():
     """List supported tools, execution behavior, and installation extras."""
@@ -45,13 +165,60 @@ def tools():
     for name, (purpose, description, extra) in TOOL_INFO.items():
         table.add_row(name, purpose, description, extra or "built in")
     console.print(table)
+    console.print("Installed adapters: codeproof plugins")
+
+
+@app.command("plugins")
+def plugins_command(
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print machine-readable JSON")
+    ] = False,
+):
+    """List installed third-party adapters without loading repository code."""
+    errors = registry.discover()
+    rows = [info.as_dict() for info in registry.info()]
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "api_version": EXTENSION_API_VERSION,
+                    "entry_point_group": ENTRY_POINT_GROUP,
+                    "adapters": rows,
+                    "errors": errors,
+                },
+                indent=2,
+            )
+        )
+        return
+    table = Table("Adapter", "Source", "Purpose", "Cacheable", "Status")
+    for row in rows:
+        table.add_row(
+            row["name"],
+            row["source"],
+            row["purpose"],
+            "yes" if row["cacheable"] else "no",
+            "available" if row["available"] else f"install {row['install_extra']}",
+        )
+    for name, failure in errors.items():
+        if failure:
+            table.add_row(name, "entry-point", "Import failed", "no", failure)
+    console.print(table)
+    console.print(
+        f"Extension API v{EXTENSION_API_VERSION}; entry points: {ENTRY_POINT_GROUP}"
+    )
+    if errors:
+        console.print("Failed adapters are listed with their import error above.")
 
 
 @app.command()
-def doctor(json_output: Annotated[bool, typer.Option("--json", help="Print machine-readable JSON")] = False):
+def doctor(
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print machine-readable JSON")
+    ] = False,
+):
     """Check tool availability and show how to install missing tools."""
     rows = []
-    for name, (purpose, description, extra) in TOOL_INFO.items():
+    for name, (purpose, _description, extra) in TOOL_INFO.items():
         path = None if extra is not None else None
         if extra is None:
             available = True
@@ -64,7 +231,9 @@ def doctor(json_output: Annotated[bool, typer.Option("--json", help="Print machi
                 "purpose": purpose,
                 "available": available,
                 "path": path,
-                "install": None if available else f"pip install 'codeproof-ai[{extra}]'",
+                "install": None
+                if available
+                else f"pip install 'codeproof-ai[{extra}]'",
             }
         )
     if json_output:
@@ -73,20 +242,26 @@ def doctor(json_output: Annotated[bool, typer.Option("--json", help="Print machi
     table = Table("Tool", "Status", "Next step")
     for row in rows:
         table.add_row(
-            row["tool"],
+            str(row["tool"]),
             "available" if row["available"] else "missing",
-            "Ready" if row["available"] else row["install"],
+            "Ready" if row["available"] else str(row["install"]),
         )
     console.print(table)
     console.print(
-        "Dependency auditing needs requirements.txt. Semgrep auto and pip-audit use the network."
+        "Dependency auditing needs requirements.txt, poetry.lock, Pipfile.lock or "
+        "uv.lock. Semgrep auto and pip-audit use the network."
     )
+    console.print("Installed custom adapters: codeproof plugins")
 
 
 @app.command()
 def init(
     path: Annotated[Path, typer.Argument()] = Path("."),
     force: bool = False,
+    preset: Annotated[
+        Preset | None,
+        typer.Option(help="Start from a named policy preset instead of defaults"),
+    ] = None,
     path_option: Annotated[Path | None, typer.Option("--path", hidden=True)] = None,
 ):
     """Create a commented policy without overwriting an existing one."""
@@ -96,13 +271,413 @@ def init(
     dest = root / ".codeproof.yml"
     if dest.exists() and not force:
         raise typer.BadParameter("policy exists; use --force")
-    dest.write_text(
+    cfg = preset_config(preset.value) if preset else DEFAULT.model_copy(deep=True)
+    header = (
         "# Weights are relative. Required checks must pass even with weight 0.\n"
-        "# Add syntax or pip-audit under checks to opt in; jobs: 1 is serial.\n"
-        + yaml.safe_dump(DEFAULT.model_dump(mode="json"), sort_keys=False),
+        "# Use `codeproof scan --preset NAME` to try a preset without editing this file.\n"
+    )
+    if preset:
+        header += f"# Generated from the {preset.value} preset: {PRESETS[preset.value]['description']}\n"
+    dest.write_text(
+        header + yaml.safe_dump(cfg.model_dump(mode="json"), sort_keys=False),
         encoding="utf-8",
     )
     console.print(f"Created {dest}")
+
+
+@app.command("templates")
+def templates_command(
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print machine-readable JSON")
+    ] = False,
+):
+    """List reviewable policy templates with their rationale."""
+    items: list[dict[str, Any]] = [
+        {
+            "name": item.name,
+            "label": item.label,
+            "preset": item.preset,
+            "rationale": item.rationale,
+            "review_prompts": list(item.review_prompts),
+        }
+        for item in template_mod.TEMPLATES.values()
+    ]
+    if json_output:
+        typer.echo(json.dumps(items, indent=2))
+        return
+    table = Table(title="CodeProof policy templates")
+    for column in ("Name", "Label", "Based on", "Rationale"):
+        table.add_column(column)
+    for item in items:
+        table.add_row(
+            item["name"],
+            item["label"],
+            item["preset"],
+            textwrap.shorten(item["rationale"], width=72, placeholder="…"),
+        )
+    console.print(table)
+    console.print("Preview: codeproof policy --template team")
+    console.print("Review:  codeproof policy --diff-template team")
+
+
+@pack_app.command("create")
+def pack_create(
+    path: Annotated[Path, typer.Argument()] = Path("."),
+    output: Annotated[
+        Path, typer.Option("--output", help="Pack file to create")
+    ] = Path("codeproof-policy-pack.json"),
+    name: Annotated[
+        str, typer.Option(help="Short pack name (letters, digits, '.', '_' or '-')")
+    ] = "team",
+    version: Annotated[str, typer.Option(help="Pack version label")] = "1.0.0",
+    description: Annotated[str, typer.Option(help="Human-readable purpose")] = "",
+    config: Annotated[
+        Path | None, typer.Option("--config", help="Policy YAML to package")
+    ] = None,
+    preset: Annotated[
+        Preset | None, typer.Option(help="Package a built-in preset instead")
+    ] = None,
+    force: bool = typer.Option(False, help="Replace an existing pack file"),
+):
+    """Package an effective policy with a checksum-based provenance record."""
+    root = path.resolve()
+    if not root.is_dir():
+        raise typer.BadParameter(f"Repository directory does not exist: {root}")
+    destination = output.resolve()
+    if destination.exists() and not force:
+        raise typer.BadParameter(f"Pack exists; use --force: {destination}")
+    effective = policy(root, config)
+    if preset is not None:
+        effective = preset_config(preset.value, effective)
+    try:
+        pack = create_policy_pack(effective, name, version, description)
+    except (ValueError, TypeError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(pack_to_json(pack), encoding="utf-8")
+    except OSError as exc:
+        raise typer.BadParameter(f"Cannot write policy pack: {exc}") from exc
+    console.print(f"Policy pack: {destination}")
+    console.print(
+        f"{pack.name} {pack.version} · sha256:{pack.policy_sha256} · "
+        "checksum only, not a signature"
+    )
+
+
+@pack_app.command("inspect")
+def pack_inspect(
+    path: Annotated[Path, typer.Argument(help="Policy pack JSON file")],
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print the verified pack as JSON")
+    ] = False,
+):
+    """Show a verified pack's provenance and effective policy summary."""
+    target = path.resolve()
+    try:
+        pack = read_policy_pack(target)
+    except (OSError, ValueError, TypeError) as exc:
+        raise typer.BadParameter(f"Cannot verify policy pack {path}: {exc}") from exc
+    if json_output:
+        typer.echo(pack_to_json(pack), nl=False)
+        return
+    console.print(f"Pack: {pack.name} {pack.version}")
+    if pack.description:
+        console.print(pack.description, markup=False)
+    console.print(f"Schema: {pack.schema_version}")
+    console.print(f"Created: {pack.generated_at} by CodeProof {pack.codeproof_version}")
+    console.print(f"Policy SHA-256: {pack.policy_sha256}")
+    console.print(f"Threshold: {pack.policy['fail_under']:g}")
+    console.print(f"Required: {', '.join(pack.policy['required_tools']) or 'none'}")
+    enabled = [
+        name for name, item in pack.policy["checks"].items() if item.get("enabled")
+    ]
+    console.print(f"Enabled checks: {', '.join(enabled) or 'none'}")
+    console.print("Verified by checksum; this pack is not signed.", markup=False)
+
+
+@pack_app.command("verify")
+def pack_verify(
+    path: Annotated[Path, typer.Argument(help="Policy pack JSON file")],
+):
+    """Verify a pack's checksum and policy without printing the full policy."""
+    target = path.resolve()
+    try:
+        pack = read_policy_pack(target)
+    except (OSError, ValueError, TypeError) as exc:
+        raise typer.BadParameter(f"Cannot verify policy pack {path}: {exc}") from exc
+    console.print(
+        f"PASS: {pack.name} {pack.version} · sha256:{pack.policy_sha256} · "
+        "checksum only, not a signature"
+    )
+
+
+def _artifact_spec(value: str) -> tuple[str, str]:
+    """Parse ``ROLE:PATH``; when the role is omitted use ``evidence``."""
+    if ":" in value:
+        role, path = value.split(":", 1)
+        if not role or not path:
+            raise typer.BadParameter(f"Invalid artifact '{value}'; expected ROLE:PATH")
+        return role, path
+    return "evidence", value
+
+
+@bundle_app.command("create")
+def bundle_create(
+    report: Annotated[Path, typer.Argument(help="Saved CodeProof JSON report")],
+    output: Annotated[
+        Path, typer.Option("--output", help="Bundle file to create")
+    ] = Path("codeproof-evidence-bundle.json"),
+    name: Annotated[str, typer.Option(help="Short bundle name")] = "evidence",
+    description: Annotated[str, typer.Option(help="Human-readable purpose")] = "",
+    root: Annotated[
+        Path, typer.Option("--root", help="Repository root for --artifact paths")
+    ] = Path("."),
+    artifact: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--artifact",
+            help="Embed ROLE:PATH (relative to --root); repeatable",
+        ),
+    ] = None,
+    force: bool = typer.Option(False, help="Replace an existing bundle file"),
+):
+    """Bundle a saved report with optional artifacts and a checksum manifest."""
+    destination = output.resolve()
+    if destination.exists() and not force:
+        raise typer.BadParameter(f"Bundle exists; use --force: {destination}")
+    base = root.resolve()
+    if not base.is_dir():
+        raise typer.BadParameter(f"Repository directory does not exist: {base}")
+    saved = read_report(report)
+    embedded: list[BundleArtifact] = []
+    try:
+        for spec in artifact or []:
+            role, relative = _artifact_spec(spec)
+            embedded.append(
+                add_bundle_artifact(base, relative, role, existing=embedded)
+            )
+        bundle = create_bundle(saved, name, description, embedded)
+    except (ValueError, TypeError) as exc:
+        raise typer.BadParameter(f"Cannot create evidence bundle: {exc}") from exc
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(bundle_to_json(bundle), encoding="utf-8")
+    except OSError as exc:
+        raise typer.BadParameter(f"Cannot write evidence bundle: {exc}") from exc
+    console.print(f"Evidence bundle: {destination}")
+    console.print(
+        f"{bundle.name} · {len(bundle.artifacts)} artifact(s) · "
+        f"sha256:{bundle.bundle_sha256}"
+    )
+    console.print(
+        "Checksum integrity only, not a signature; anyone with the file can edit it.",
+        markup=False,
+    )
+
+
+@bundle_app.command("inspect")
+def bundle_inspect(
+    path: Annotated[Path, typer.Argument(help="Evidence bundle JSON file")],
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print verification metadata as JSON")
+    ] = False,
+):
+    """Inspect a verified bundle without extracting embedded artifacts."""
+    target = path.resolve()
+    try:
+        bundle = read_bundle(target)
+    except (OSError, ValueError, TypeError) as exc:
+        raise typer.BadParameter(
+            f"Cannot verify evidence bundle {path}: {exc}"
+        ) from exc
+    metadata = bundle_provenance(bundle, target)
+    if json_output:
+        typer.echo(json.dumps(metadata, indent=2))
+        return
+    saved = ScanReport.model_validate(bundle.report)
+    console.print(f"Bundle: {bundle.name}")
+    if bundle.description:
+        console.print(bundle.description, markup=False)
+    console.print(f"Schema: {bundle.schema_version}")
+    console.print(
+        f"Created: {bundle.created_at} by CodeProof {bundle.codeproof_version}"
+    )
+    console.print(
+        f"Report: {saved.project} · {saved.score:g}/100 ({saved.grade}) · "
+        f"policy {'PASS' if saved.policy_passed else 'FAIL'}"
+    )
+    console.print(f"Report SHA-256: {bundle.report_sha256}")
+    console.print(f"Bundle SHA-256: {bundle.bundle_sha256}")
+    for item in bundle.artifacts:
+        console.print(
+            f"Artifact: {item.path} · {item.role} · {item.size} byte(s) · "
+            f"sha256:{item.sha256}",
+            markup=False,
+        )
+    console.print("Verified by checksum; this bundle is not signed.", markup=False)
+
+
+@bundle_app.command("verify")
+def bundle_verify(
+    path: Annotated[Path, typer.Argument(help="Evidence bundle JSON file")],
+):
+    """Verify a bundle's report and artifact checksums."""
+    target = path.resolve()
+    try:
+        bundle = read_bundle(target)
+    except (OSError, ValueError, TypeError) as exc:
+        raise typer.BadParameter(
+            f"Cannot verify evidence bundle {path}: {exc}"
+        ) from exc
+    console.print(
+        f"PASS: {bundle.name} · {len(bundle.artifacts)} artifact(s) · "
+        f"sha256:{bundle.bundle_sha256} · checksum only, not a signature"
+    )
+
+
+@app.command("policy")
+def show_policy(
+    path: Annotated[Path, typer.Argument()] = Path("."),
+    config: Path | None = None,
+    preset: Preset | None = None,
+    pack: Annotated[
+        Path | None, typer.Option("--pack", help="Load a verified policy pack")
+    ] = None,
+    template: Annotated[
+        str | None, typer.Option("--template", help="Print a commented template")
+    ] = None,
+    diff_template: Annotated[
+        str | None,
+        typer.Option("--diff-template", help="Review local policy against a template"),
+    ] = None,
+    migrate: bool = typer.Option(False, help="Show fields added since 1.0 explicitly"),
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print JSON instead of YAML")
+    ] = False,
+    output: Annotated[
+        Path | None, typer.Option(help="Write to a file instead of stdout")
+    ] = None,
+):
+    """Show the effective policy, a shareable preset, or a reviewed template diff."""
+    root = path.resolve()
+    if not root.is_dir():
+        raise typer.BadParameter(f"Repository directory does not exist: {root}")
+    choices = [item for item in (template, diff_template) if item]
+    if len(choices) > 1 or (choices and (preset is not None or migrate)):
+        raise typer.BadParameter(
+            "--template and --diff-template are exclusive with --preset and --migrate"
+        )
+    if pack is not None and any(
+        (config is not None, preset is not None, choices, migrate)
+    ):
+        raise typer.BadParameter(
+            "--pack cannot be combined with --config, --preset, --template, "
+            "--diff-template or --migrate"
+        )
+    for name in choices:
+        if name not in template_mod.TEMPLATES:
+            raise typer.BadParameter(
+                f"Unknown template: {name}. Choose from: {', '.join(template_mod.TEMPLATES)}"
+            )
+    if pack is not None:
+        cfg, metadata, _ = load_policy_pack(pack)
+        typer.echo(
+            f"# Verified pack {metadata['name']} {metadata['version']} "
+            f"sha256:{metadata['policy_sha256']} (checksum only, not signed)",
+            err=True,
+        )
+    else:
+        cfg = policy(root, config)
+    if diff_template is not None:
+        result = template_mod.policy_diff(diff_template, cfg)
+        rendered = (
+            json.dumps(result, indent=2)
+            if json_output
+            else template_mod.render_diff(result)
+        )
+    elif template is not None:
+        rendered = template_mod.template_yaml(template)
+    else:
+        if preset is not None:
+            cfg = preset_config(preset.value, cfg)
+        data = cfg.model_dump(mode="json")
+        if migrate:
+            data = migrate_policy(data)
+        rendered = (
+            json.dumps(data, indent=2)
+            if json_output
+            else yaml.safe_dump(data, sort_keys=False)
+        )
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(rendered + "\n", encoding="utf-8")
+        console.print(f"Policy: {output}")
+    else:
+        typer.echo(rendered)
+
+
+@app.command()
+def quickstart(
+    path: Annotated[Path, typer.Argument()] = Path("."),
+    preset: Annotated[
+        Preset, typer.Option(help="Policy preset to use for this first run")
+    ] = Preset.balanced,
+    force: bool = typer.Option(
+        False, help="Replace an existing .codeproof.yml with the preset"
+    ),
+    format: Format = Format.all,
+    show_next: Annotated[
+        bool,
+        typer.Option(
+            "--next/--no-next", help="Show a short next-actions summary after the scan"
+        ),
+    ] = True,
+):
+    """Create a policy, check tooling, and run a first scan in one step."""
+    root = path.resolve()
+    if not root.is_dir():
+        raise typer.BadParameter(f"Repository directory does not exist: {root}")
+    dest = root / ".codeproof.yml"
+    base = policy(root)
+    if dest.exists() and not force:
+        console.print("Using your existing .codeproof.yml (not modified).")
+        run_cfg = preset_config(preset.value, base)
+    else:
+        run_cfg = preset_config(preset.value, base)
+        dest.write_text(
+            "# Generated by `codeproof quickstart`.\n"
+            + "# Delete or edit this file to change the repository policy.\n"
+            + yaml.safe_dump(run_cfg.model_dump(mode="json"), sort_keys=False),
+            encoding="utf-8",
+        )
+        console.print(f"Created {dest} from the {preset.value} preset.")
+    missing = [
+        name
+        for name, (_, _, extra) in TOOL_INFO.items()
+        if extra and not shutil.which(name)
+    ]
+    if missing:
+        console.print(
+            "Optional tools not found: "
+            + ", ".join(missing)
+            + ". Install with `pip install 'codeproof-ai[checkers,audit]'`."
+        )
+    console.print(
+        f"Running the {preset.value} preset: {PRESETS[preset.value]['label']}. "
+        "Browser scans require explicit execution/network opt-ins."
+    )
+    report = execute(root, run_cfg)
+    print_report(report)
+    destinations = write(report, root / ".codeproof/reports", format.value)
+    for destination in destinations:
+        console.print(f"Report: {destination}")
+    if show_next:
+        print_next_actions(
+            report,
+            next((item for item in destinations if item.suffix == ".json"), None),
+        )
+    raise typer.Exit(0 if report.policy_passed else 1)
 
 
 @app.command()
@@ -145,42 +720,687 @@ def scan(
     fail_under: float | None = typer.Option(None, min=0, max=100),
     output: Path = Path(".codeproof/reports"),
     config: Path | None = None,
+    pack: Annotated[
+        Path | None,
+        typer.Option(
+            "--pack",
+            help="Run the policy from a verified pack; other policy overrides are rejected",
+        ),
+    ] = None,
     jobs: int | None = typer.Option(None, min=1, max=8),
     checks: str | None = typer.Option(
         None, help="Comma-separated tools to run. Required tools remain policy gates."
     ),
+    preset: Annotated[
+        Preset | None,
+        typer.Option(help="Run a named preset without editing your policy"),
+    ] = None,
+    cache_enabled: Annotated[
+        bool | None,
+        typer.Option(
+            "--cache/--no-cache",
+            help="Reuse cached results for deterministic checks (network checks never cached)",
+        ),
+    ] = None,
+    plugin: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--plugin",
+            help="Explicitly load an installed adapter by entry point name (repeatable)",
+        ),
+    ] = None,
+    show_next: Annotated[
+        bool,
+        typer.Option(
+            "--next/--no-next", help="Show a short next-actions summary after the scan"
+        ),
+    ] = True,
 ):
     """Run checks and write reports. Exit 0: policy passes; 1: fails; 2: invalid input."""
+    plugin = plugin or []
     root = (path_option or path).resolve()
-    cfg = policy(root, config)
-    if checks is not None:
-        selected = {name.strip() for name in checks.split(",") if name.strip()}
-        if not selected or selected - TOOL_INFO.keys():
-            raise typer.BadParameter(
-                "--checks must name supported tools; see codeproof tools"
+    metadata: dict[str, Any] | None = None
+    if pack is not None:
+        if any(
+            (
+                config is not None,
+                preset is not None,
+                checks is not None,
+                fail_under is not None,
+                bool(plugin),
             )
-        for name in sorted(selected):
-            cfg.checks.setdefault(name, CheckConfig(weight=10))
-        for name, check in cfg.checks.items():
-            check.enabled = name in selected
+        ):
+            raise typer.BadParameter(
+                "--pack cannot be combined with --config, --preset, --checks, "
+                "--fail-under or --plugin"
+            )
+        cfg, metadata, _ = load_policy_pack(pack)
+        console.print(
+            f"Policy pack {metadata['name']} {metadata['version']} verified by "
+            "checksum; not signed",
+            markup=False,
+        )
+    else:
+        cfg = policy(root, config)
+        if plugin:
+            try:
+                registry.load_named(plugin)
+            except ValueError as exc:
+                raise typer.BadParameter(str(exc)) from exc
+            for name in plugin:
+                if name not in cfg.plugins:
+                    cfg.plugins.append(name)
+        if preset is not None:
+            if checks is not None:
+                console.print("--checks was provided; preset selection was ignored.")
+            else:
+                cfg = preset_config(preset.value, cfg)
+        if checks is not None:
+            selected = {name.strip() for name in checks.split(",") if name.strip()}
+            if not selected or selected - set(registry.names()):
+                raise typer.BadParameter(
+                    "--checks must name supported tools; see codeproof tools"
+                )
+            for name in sorted(selected):
+                cfg.checks.setdefault(name, CheckConfig(weight=10))
+            for name, check in cfg.checks.items():
+                check.enabled = name in selected
     with console.status("Running repository checks…"):
-        report = execute(root, cfg, fail_under, jobs)
-    table = Table("Check", "Status", "Required", "Time", "Summary")
-    for result in report.results:
+        report = execute(root, cfg, fail_under, jobs, cache_enabled, metadata)
+    print_report(report)
+    destinations = write(report, root / output, format.value)
+    for destination in destinations:
+        console.print(f"Report: {destination}")
+    if show_next:
+        print_next_actions(
+            report,
+            next((item for item in destinations if item.suffix == ".json"), None),
+        )
+    raise typer.Exit(0 if report.policy_passed else 1)
+
+
+@app.command("projects")
+def projects_command(
+    path: Annotated[Path, typer.Argument()] = Path("."),
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Explicit workspace manifest to inspect"),
+    ] = None,
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print machine-readable project entries")
+    ] = False,
+):
+    """Discover monorepo projects or list a workspace manifest. Read-only."""
+    root = path.resolve()
+    if not root.is_dir():
+        raise typer.BadParameter(f"Repository directory does not exist: {root}")
+    manifest = workspace.resolve() if workspace is not None else None
+    try:
+        spec, entries = projects_for(root, manifest)
+    except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "source": "manifest" if spec is not None else "discovered",
+                    "projects": entries,
+                },
+                indent=2,
+            )
+        )
+        return
+    table = Table(title="CodeProof projects")
+    for column in ("Name", "Path", "Policy", "Weight"):
+        table.add_column(column)
+    for entry in entries:
         table.add_row(
-            result.name,
-            result.status.value,
-            "yes" if result.required else "no",
-            f"{result.duration_seconds:.2f}s",
-            result.summary,
+            entry["name"],
+            entry["path"],
+            entry.get("policy") or "auto",
+            f"{entry.get('weight', 1):g}",
         )
     console.print(table)
+    console.print("Run all: codeproof aggregate .")
+    console.print("Run one: codeproof aggregate . --project NAME")
+
+
+@app.command("aggregate")
+def aggregate_command(
+    path: Annotated[Path, typer.Argument()] = Path("."),
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Explicit workspace manifest to use"),
+    ] = None,
+    project: Annotated[
+        list[str] | None,
+        typer.Option("--project", help="Run only this project (repeatable)"),
+    ] = None,
+    format: WorkspaceFormat = WorkspaceFormat.all,
+    output: Annotated[
+        Path, typer.Option("--output", help="Aggregate report directory")
+    ] = Path(".codeproof/reports"),
+    jobs: int | None = typer.Option(None, min=1, max=8),
+    cache_enabled: Annotated[
+        bool | None,
+        typer.Option(
+            "--cache/--no-cache",
+            help="Reuse cached results for deterministic checks",
+        ),
+    ] = None,
+):
+    """Scan selected projects and aggregate evidence. Exit 0 pass, 1 fail, 2 invalid."""
+    root = path.resolve()
+    if not root.is_dir():
+        raise typer.BadParameter(f"Repository directory does not exist: {root}")
+    manifest = workspace.resolve() if workspace is not None else None
+    try:
+        report = aggregate_projects(root, manifest, project, jobs, cache_enabled)
+    except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
     console.print(
-        f"Score {report.score}/100 ({report.grade}); policy {'PASS' if report.policy_passed else 'FAIL'} (threshold {report.fail_under:g})"
+        f"Workspace score {report.score:g}/100 ({report.grade}) · "
+        f"threshold {report.fail_under:g} · "
+        f"policy {'PASS' if report.policy_passed else 'FAIL'}",
+        markup=False,
     )
-    for dest in write(report, root / output, format.value):
-        console.print(f"Report: {dest}")
+    for item in report.projects:
+        console.print(
+            f"  {item.name}: {item.report.score:g} · "
+            f"{'PASS' if item.report.policy_passed else 'FAIL'} · {item.policy_source}",
+            markup=False,
+        )
+    for destination in write_workspace(report, root / output, format.value):
+        console.print(f"Report: {destination}")
     raise typer.Exit(0 if report.policy_passed else 1)
+
+
+@app.command("cache")
+def cache_command(
+    path: Annotated[Path, typer.Argument()] = Path("."),
+    clear: bool = typer.Option(False, "--clear", help="Remove all cached results"),
+):
+    """Inspect or clear the local result cache."""
+    from . import cache as cache_mod
+
+    root = path.resolve()
+    if clear:
+        console.print(f"Cleared {cache_mod.clear(root)} cached result(s).")
+        return
+    info = cache_mod.stats(root)
+    console.print(f"Cache: {info['entries']} result(s), {info['bytes']} bytes")
+    console.print(f"Location: {cache_mod.cache_dir(root)}")
+    console.print("Enable with `codeproof scan --cache` or `cache_enabled: true`.")
+
+
+@app.command()
+def export(
+    report: Annotated[
+        Path, typer.Argument(help="Saved codeproof-report.json to render")
+    ],
+    format: Format = Format.all,
+    output: Path = Path(".codeproof/reports"),
+    baseline: Annotated[
+        Path | None,
+        typer.Option(help="Embed a baseline comparison in the HTML viewer"),
+    ] = None,
+):
+    """Render a saved JSON report as HTML, Markdown, SARIF, or all three."""
+    data = read_report(report)
+    old = read_report(baseline) if baseline is not None else None
+    for destination in write(data, output, format.value, old):
+        console.print(f"Report: {destination}")
+
+
+@app.command("verify-viewer")
+def verify_viewer(
+    viewer: Annotated[Path, typer.Argument(help="Self-contained HTML report")],
+    report: Annotated[
+        Path | None, typer.Option(help="Source JSON report to compare")
+    ] = None,
+    baseline: Annotated[
+        Path | None, typer.Option(help="Baseline JSON report to compare")
+    ] = None,
+):
+    """Verify embedded viewer data against saved reports and the comparison engine."""
+    try:
+        text = viewer.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise typer.BadParameter(f"Cannot read HTML viewer: {exc}") from exc
+    match = re.search(
+        r'<script type="application/json" id="codeproof-data">(.*?)</script>',
+        text,
+        re.S,
+    )
+    if not match:
+        raise typer.BadParameter("No embedded CodeProof data found in this HTML file")
+    try:
+        embedded = json.loads(match.group(1))
+        if embedded.get("kind") != "codeproof-viewer-data":
+            raise ValueError("Not a CodeProof viewer payload")
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise typer.BadParameter(f"Invalid embedded data: {exc}") from exc
+
+    def canonical(value):
+        return json.loads(json.dumps(value, sort_keys=True, default=str))
+
+    problems = []
+    if report is not None:
+        expected = canonical(json.loads(read_report(report).model_dump_json()))
+        if canonical(embedded.get("report")) != expected:
+            problems.append("Embedded report differs from the source JSON report.")
+    if embedded.get("advice") is not None and embedded.get("report") is not None:
+        expected_advice = canonical(actions_for(report_from_json(embedded["report"])))
+        if canonical(embedded.get("advice")) != expected_advice:
+            problems.append("Embedded next actions do not match the saved report.")
+    if baseline is not None:
+        expected_old = canonical(json.loads(read_report(baseline).model_dump_json()))
+        if canonical(embedded.get("baseline")) != expected_old:
+            problems.append("Embedded baseline differs from the baseline JSON report.")
+    embedded_old = embedded.get("baseline")
+    if embedded_old:
+        computed = compare_reports(
+            report_from_json(embedded_old), report_from_json(embedded["report"])
+        )
+        expected_comparison = {
+            key: value
+            for key, value in computed.items()
+            if key not in ("before", "after")
+        }
+        if canonical(embedded.get("comparison")) != canonical(expected_comparison):
+            problems.append(
+                "Embedded comparison differs from the CLI comparison engine."
+            )
+    elif embedded.get("comparison") is not None:
+        problems.append("Comparison is embedded without a baseline.")
+
+    if problems:
+        for problem in problems:
+            console.print(f"MISMATCH: {problem}")
+        raise typer.Exit(1)
+    console.print("Viewer verified: embedded data and comparison match the CLI engine.")
+
+
+@app.command()
+def compare(
+    baseline: Annotated[Path, typer.Argument(help="Older saved JSON report")],
+    current: Annotated[Path, typer.Argument(help="Newer saved JSON report")],
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print machine-readable JSON")
+    ] = False,
+):
+    """Compare two saved reports without rerunning any checks."""
+    result = compare_reports(read_report(baseline), read_report(current))
+    added, resolved, moved = result["added"], result["resolved"], result["changed"]
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "score_delta": result["score_delta"],
+                    "configuration_changed": result["configuration_changed"],
+                    "source_revision_changed": result["source_revision_changed"],
+                    "identity_method": result["identity_method"],
+                    "added": added,
+                    "resolved": resolved,
+                    "changed": moved,
+                },
+                indent=2,
+                default=str,
+            )
+        )
+        return
+    console.print(f"Score change: {result['score_delta']:+.2f}")
+    if result["configuration_changed"]:
+        console.print(
+            "Check sets, weights or thresholds differ; scores are not directly comparable."
+        )
+    if result["source_revision_changed"]:
+        console.print(
+            "Source revisions differ; findings are matched by stable identity."
+        )
+    for label, entries in (
+        ("New findings", added),
+        ("Resolved findings", resolved),
+        ("Moved or reclassified findings", moved),
+    ):
+        console.print(f"\n{label} ({len(entries)}):")
+        for item in entries[:25]:
+            location = item["path"] or "no file"
+            if item["line"]:
+                location += f":{item['line']}"
+            detail = ""
+            if "changes" in item:
+                detail = (
+                    " ("
+                    + ", ".join(
+                        f"{key} {value['before']}→{value['after']}"
+                        for key, value in item["changes"].items()
+                    )
+                    + ")"
+                )
+            console.print(
+                f"  • {item['tool']} · {item['rule'] or item['level']} · "
+                f"{location}: {item['message']}{detail}"
+            )
+        if len(entries) > 25:
+            console.print(f"  … {len(entries) - 25} more")
+    console.print(
+        "\nFindings are matched by tool, rule, path and normalized message; "
+        "line moves are not new findings."
+    )
+
+
+@app.command()
+def changed(
+    path: Annotated[Path, typer.Argument(help="Repository directory")] = Path("."),
+    base: Annotated[
+        str | None, typer.Option("--base", help="Git revision to compare against")
+    ] = "HEAD",
+    staged: Annotated[
+        bool,
+        typer.Option("--staged", help="Use staged changes instead of the working tree"),
+    ] = False,
+    whole_files: Annotated[
+        bool,
+        typer.Option("--whole-files", help="Count every finding in a changed file"),
+    ] = False,
+    report: Annotated[
+        Path | None, typer.Option("--report", help="Saved JSON report to scope")
+    ] = None,
+    output: Annotated[
+        Path | None, typer.Option("--output", help="Write the change report as JSON")
+    ] = None,
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print machine-readable JSON")
+    ] = False,
+):
+    """Show findings on lines changed since a git revision. Read-only; never gates."""
+    root = path.resolve()
+    if not root.is_dir():
+        raise typer.BadParameter(f"Repository directory does not exist: {root}")
+    source = (report or root / ".codeproof/reports/codeproof-report.json").resolve()
+    if not source.is_file():
+        raise typer.BadParameter(
+            f"No saved report found at {source}; run `codeproof scan` first"
+        )
+    findings = scope_report(
+        read_report(source),
+        git_changes(root, base=base, staged=staged),
+        whole_files=whole_files,
+    )
+    payload = json.loads(findings.model_dump_json())
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        console.print(f"Change report: {output}")
+    if json_output:
+        typer.echo(json.dumps(payload, indent=2, default=str))
+        return
+    if output is not None:
+        return
+    summary = findings.summary
+    console.print(
+        f"Changed-code findings: {summary.get('findings_scoped', 0)} "
+        f"of {summary.get('findings_total', 0)}"
+    )
+    console.print(
+        f"Files changed: {summary.get('files_changed', 0)} · "
+        f"scope: {summary.get('scope', 'unavailable')}"
+    )
+    for item in findings.findings[:25]:
+        location = item.path or "no file"
+        if item.line:
+            location += f":{item.line}"
+        console.print(
+            f"  • {item.tool} · {item.rule or item.level} · {location}: {item.message}"
+        )
+    if len(findings.findings) > 25:
+        console.print(f"  … {len(findings.findings) - 25} more")
+    for limitation in findings.limitations:
+        console.print(f"Note: {limitation}")
+
+
+@app.command("next")
+def next_actions(
+    report: Annotated[Path, typer.Argument(help="Saved codeproof-report.json")],
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print a machine-readable action plan")
+    ] = False,
+    limit: Annotated[
+        int, typer.Option(help="Maximum number of actions to show (1-20)")
+    ] = 6,
+):
+    """Turn a saved report into a prioritized, evidence-backed to-do list."""
+    if not 1 <= limit <= 20:
+        raise typer.BadParameter("limit must be between 1 and 20")
+    payload = actions_for(read_report(report))
+    payload["actions"] = payload["actions"][:limit]
+    if json_output:
+        typer.echo(json.dumps(payload, indent=2))
+        return
+    console.print(payload["headline"], markup=False)
+    console.print(
+        f"Score {payload['score']:g} · threshold {payload['threshold']:g} · {payload['source']}",
+        markup=False,
+    )
+    console.print(payload["note"], markup=False)
+    if not payload["actions"]:
+        console.print(
+            "No next action from the configured gates. Review the report with your team."
+        )
+        return
+    for index, action in enumerate(payload["actions"], 1):
+        console.print()
+        console.print(
+            f"{index}. {action['title']} [{action['priority']}]", markup=False
+        )
+        console.print(f"   Why: {action['why']}", markup=False)
+        for line in action["evidence"]:
+            console.print(f"     • {line}", markup=False)
+        for command in action["commands"]:
+            console.print(f"   $ {command}", markup=False)
+        console.print(f"   Impact: {action['impact']}", markup=False)
+
+
+@app.command("insights")
+def insights_command(
+    report: Annotated[Path, typer.Argument(help="Saved codeproof-report.json")],
+    root: Annotated[
+        Path, typer.Option(help="Repository root used only to preview safe diff drafts")
+    ] = Path("."),
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print a machine-readable insight payload")
+    ] = False,
+    limit: Annotated[
+        int, typer.Option(help="Maximum number of insights to show (1-20)")
+    ] = 6,
+):
+    """Explain findings with evidence citations and review-only diff drafts."""
+    if not 1 <= limit <= 20:
+        raise typer.BadParameter("limit must be between 1 and 20")
+    repository = root.resolve()
+    if not repository.is_dir():
+        raise typer.BadParameter(f"Repository directory does not exist: {root}")
+    payload = insights_for(read_report(report), repository, limit)
+    if json_output:
+        typer.echo(json.dumps(payload, indent=2))
+        return
+    console.print(payload["note"], markup=False)
+    counts = payload["counts"]
+    console.print(
+        f"{counts['insights']} insight(s) · {counts['fix_drafts']} review-only draft(s) · "
+        f"{counts['findings']} finding(s) in report",
+        markup=False,
+    )
+    if not payload["insights"]:
+        console.print("No findings need guidance in this report.", markup=False)
+        return
+    for index, item in enumerate(payload["insights"], 1):
+        console.print()
+        console.print(f"{index}. {item['title']} [{item['severity']}]", markup=False)
+        console.print(f"   Why: {item['why']}", markup=False)
+        for step in item["steps"]:
+            console.print(f"   - {step}", markup=False)
+        console.print("   Evidence cited:", markup=False)
+        for citation in item["citations"]:
+            console.print(f"     • {citation}", markup=False)
+        draft = item["fix_draft"]
+        if draft is None:
+            console.print("   Draft: none; follow the steps above.", markup=False)
+            continue
+        console.print(
+            f"   Draft: {draft['kind']} at {draft['path']}:{draft['line']} (not applied)",
+            markup=False,
+        )
+        lines = draft["diff"].splitlines()
+        for line in lines[:16]:
+            console.print(f"     {line}", markup=False)
+        if len(lines) > 16:
+            console.print(f"     … {len(lines) - 16} more diff line(s)", markup=False)
+        console.print(f"   {draft['warning']}", markup=False)
+
+
+@app.command("history")
+def history_command(
+    path: Annotated[Path, typer.Argument(help="Repository directory")] = Path("."),
+    format: Annotated[
+        str, typer.Option("--format", help="table, json, jsonl, csv or markdown")
+    ] = "table",
+    output: Annotated[
+        Path | None, typer.Option("--output", help="Write export to a file")
+    ] = None,
+    limit: Annotated[int, typer.Option(min=1, max=500)] = 50,
+    full: Annotated[
+        bool,
+        typer.Option("--full", help="Include complete saved reports in JSON exports"),
+    ] = False,
+):
+    """Export the local scan history without rerunning checks."""
+    if format not in {"table", "json", "jsonl", "csv", "markdown"}:
+        raise typer.BadParameter(f"Unsupported history format: {format}")
+    records = read_history(path.resolve(), limit=limit, full=full)
+    if full and format in {"json", "jsonl"}:
+        for record in records:
+            if record.get("report"):
+                record["report"] = json.loads(record["report"])
+
+    if format == "table":
+        table = Table(title=f"Local scan history ({len(records)} runs)")
+        for column in ("Created", "Preset", "Status", "Score", "Policy", "Findings"):
+            table.add_column(column)
+        for item in records:
+            table.add_row(
+                str(item["created"]),
+                str(item["profile"]),
+                str(item["status"]),
+                "" if item["score"] is None else f"{item['score']:g}",
+                "—" if item["policy_passed"] is None else str(item["policy_passed"]),
+                str(item["findings"]),
+            )
+        console.print(table)
+        return
+
+    if format == "json":
+        rendered = json.dumps(records, indent=2, default=str)
+    elif format == "jsonl":
+        rendered = "\n".join(json.dumps(item, default=str) for item in records)
+    elif format == "csv":
+        stream = io.StringIO()
+        columns = [
+            "id",
+            "created",
+            "status",
+            "profile",
+            "score",
+            "policy_passed",
+            "findings",
+            "error",
+        ]
+        writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(records)
+        rendered = stream.getvalue().rstrip("\n")
+    else:
+        lines = [
+            "| Created | Preset | Status | Score | Policy | Findings |",
+            "|---|---|---|---:|---|---:|",
+        ]
+        for item in records:
+            lines.append(
+                "| "
+                + " | ".join(
+                    cell(item[key])
+                    for key in (
+                        "created",
+                        "profile",
+                        "status",
+                        "score",
+                        "policy_passed",
+                        "findings",
+                    )
+                )
+                + " |"
+            )
+        rendered = "\n".join(lines)
+
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(rendered + "\n", encoding="utf-8")
+        console.print(f"Exported {len(records)} run(s) to {output}")
+    else:
+        typer.echo(rendered)
+
+
+@app.command()
+def annotate(
+    report: Annotated[Path, typer.Argument(help="Saved codeproof-report.json")],
+    summary: Annotated[
+        Path | None, typer.Option(help="Write a GitHub job summary to this file")
+    ] = None,
+    limit: int = typer.Option(50, min=0, max=500),
+):
+    """Emit GitHub workflow annotations and an optional job summary."""
+    data = read_report(report)
+    emitted = 0
+    for check in data.results:
+        for finding in check.findings:
+            if emitted >= limit:
+                break
+            level = finding.level.lower()
+            command = "error" if level in {"error", "high", "critical"} else "warning"
+            properties = []
+            if finding.path and ".." not in Path(finding.path).parts:
+                safe = (
+                    finding.path.replace("%", "%25")
+                    .replace("\r", "%0D")
+                    .replace("\n", "%0A")
+                    .replace(":", "%3A")
+                    .replace(",", "%2C")
+                )
+                properties.append(f"file={safe}")
+            if finding.line and finding.line > 0:
+                properties.append(f"line={finding.line}")
+            prefix = (
+                f"::{command} {','.join(properties)}::"
+                if properties
+                else f"::{command}::"
+            )
+            message = (
+                finding.message.replace("%", "%25")
+                .replace("\r", "%0D")
+                .replace("\n", "%0A")
+            )
+            typer.echo(f"{prefix}{message}")
+            emitted += 1
+        if emitted >= limit:
+            break
+    if summary is not None:
+        summary.parent.mkdir(parents=True, exist_ok=True)
+        summary.write_text(
+            markdown(data)
+            + f"\n\n_Annotations: {emitted} · schema v{data.schema_version}_\n",
+            encoding="utf-8",
+        )
 
 
 @app.command()
@@ -191,13 +1411,26 @@ def serve(
     allowed_host: str | None = typer.Option(
         None, help="Additional hostname for a trusted local reverse proxy"
     ),
+    repo_root: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--repo-root",
+            help="Repeatable root that the workspace may switch to (default: home and startup folder)",
+        ),
+    ] = None,
+    clones_dir: Annotated[
+        Path | None,
+        typer.Option(
+            help="Folder used for GitHub clones (default: sibling 'codeproof-clones')"
+        ),
+    ] = None,
 ):
     """Open the local developer workspace with scan history and findings."""
     from .workspace import Workspace, make_server
 
     root = path.resolve()
     policy(root)
-    workspace = Workspace(root)
+    workspace = Workspace(root, allowed_roots=repo_root, clone_root=clones_dir)
     try:
         server = make_server(workspace, host, port, allowed_host)
     except OSError as exc:
@@ -211,6 +1444,40 @@ def serve(
         server.server_close()
 
 
+@app.command()
+def desktop(
+    path: Annotated[Path, typer.Argument()] = Path("."),
+    host: str = "127.0.0.1",
+    port: int = typer.Option(8765, min=1, max=65535),
+    allowed_host: str | None = typer.Option(
+        None, help="Additional hostname for a trusted local reverse proxy"
+    ),
+    repo_root: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--repo-root",
+            help="Repeatable root that the workspace may switch to (default: home and startup folder)",
+        ),
+    ] = None,
+    clones_dir: Annotated[
+        Path | None,
+        typer.Option(
+            help="Folder used for GitHub clones (default: sibling 'codeproof-clones')"
+        ),
+    ] = None,
+):
+    """Open the same workspace in a native desktop window (needs pywebview)."""
+    from .desktop import launch as launch_desktop
+
+    root = path.resolve()
+    policy(root)
+    try:
+        launch_desktop(root, host, port, allowed_host, repo_root, clones_dir)
+    except RuntimeError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    except OSError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
 if __name__ == "__main__":
     app()
-

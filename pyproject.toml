@@ -3,7 +3,7 @@ requires=["hatchling"]
 build-backend="hatchling.build"
 [project]
 name="codeproof-ai"
-version="0.1.0"
+version="1.6.0"
 description="Evidence-backed confidence reports for Python repositories"
 readme="README.md"
 requires-python=">=3.10"
@@ -12,11 +12,18 @@ dependencies=["typer>=0.12,<1","rich>=13.7,<15","pydantic>=2.7,<3","PyYAML>=6,<7
 [project.optional-dependencies]
 checkers=["pytest>=8,<10","ruff>=0.6,<1","mypy>=1.11,<2","bandit>=1.7,<2","semgrep>=1.80,<2"]
 audit=["pip-audit>=2.7,<3"]
-dev=["codeproof-ai[checkers]", "types-PyYAML>=6,<7"]
+desktop=["pywebview>=5,<6"]
+dev=["codeproof-ai[checkers,audit,desktop]", "types-PyYAML>=6,<7", "build>=1.2,<2", "hatchling>=1.25,<2"]
 [project.scripts]
 codeproof="codeproof.cli:app"
 [tool.hatch.build.targets.wheel]
 packages=["src/codeproof"]
+include=[
+  "src/codeproof/report_template.html",
+  "src/codeproof/web/app.css",
+  "src/codeproof/web/app.js",
+  "src/codeproof/web/index.html",
+]
 
 [tool.pytest.ini_options]
 testpaths=["tests"]
