@@ -5,7 +5,7 @@ from typer.testing import CliRunner
 from codeproof.cli import app
 from codeproof.config import Config
 from codeproof.core import scan
-from codeproof.models import CheckResult, Finding, Status
+from codeproof.models import CheckResult, Finding, ScanReport, Status
 from codeproof.reporting import html, markdown, write
 
 runner = CliRunner()
@@ -36,6 +36,31 @@ def test_report_escapes_untrusted_evidence(tmp_path):
         ]
         == "1.1"
     )
+
+
+def test_markdown_baseline_comparison_is_bounded(tmp_path):
+    # Build a report with a failing check
+    report = scan(tmp_path, Config(required_tools=[]))
+    # Baseline with no changes -> only the comparison header and identity method.
+    baseline = ScanReport(
+        project=report.project,
+        target=str(report.target),
+        generated_at="2026-01-01T00:00:00+00:00",
+        codeproof_version="test",
+        score=report.score,
+        grade="A",
+        policy_passed=True,
+        fail_under=70,
+        source_revision=None,
+        results=[],
+    )
+    baseline_text = markdown(report, baseline)
+    assert "## Baseline comparison" in baseline_text
+    assert "## Limitations" in baseline_text
+    assert "full evidence remains in both reports" in baseline_text
+    without_baseline = markdown(report)
+    assert "## Baseline comparison" not in without_baseline
+    assert "## Limitations" in without_baseline
 
 
 def test_cli_invalid_policy_and_directory_have_no_traceback(tmp_path):

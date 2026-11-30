@@ -943,7 +943,7 @@ def export(
     output: Path = Path(".codeproof/reports"),
     baseline: Annotated[
         Path | None,
-        typer.Option(help="Embed a baseline comparison in the HTML viewer"),
+        typer.Option(help="Include a baseline comparison in HTML and Markdown exports"),
     ] = None,
 ):
     """Render a saved JSON report as HTML, Markdown, SARIF, or all three."""

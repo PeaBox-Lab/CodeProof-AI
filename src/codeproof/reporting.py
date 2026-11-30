@@ -140,7 +140,40 @@ def compare_reports(before: ScanReport, after: ScanReport) -> dict[str, Any]:
     }
 
 
-def markdown(report: ScanReport):
+def _markdown_comparison(report: ScanReport, baseline: ScanReport) -> str:
+    """Bounded Markdown summary of an explicit baseline comparison."""
+    comparison = compare_reports(baseline, report)
+    lines = [
+        f"- Score change: {comparison['score_delta']:+.2f}",
+        f"- New findings: {len(comparison['added'])}",
+        f"- Resolved findings: {len(comparison['resolved'])}",
+        f"- Moved or reclassified: {len(comparison['changed'])}",
+    ]
+    notices = [
+        "Policy configuration differs; scores may not be comparable."
+        if comparison["configuration_changed"]
+        else "",
+        "Source revisions differ; findings are matched by stable identity."
+        if comparison["source_revision_changed"]
+        else "",
+        "Rule or policy digests differ; findings may not be directly comparable."
+        if comparison["rules_changed"]
+        else "",
+        "Checker versions differ; tool behaviour may have changed."
+        if comparison["tool_versions_changed"]
+        else "",
+        "Python or platform conditions differ; treat score changes as indicative only."
+        if comparison["environment_changed"]
+        else "",
+    ]
+    lines.extend(f"- {cell(note)}" for note in notices if note)
+    lines.append(
+        f"_{cell(comparison['identity_method'])}; full evidence remains in both reports._"
+    )
+    return "\n\n## Baseline comparison\n\n" + "\n".join(lines) + "\n"
+
+
+def markdown(report: ScanReport, baseline: ScanReport | None = None) -> str:
     rows = [
         "| Check | Status | Required | Weight | Duration | Summary |",
         "|---|---|---|---:|---:|---|",
@@ -198,9 +231,13 @@ def markdown(report: ScanReport):
             provenance += f"- Platform: {cell(context['platform'])}\n"
         for name, digest in sorted(context.get("rule_digests", {}).items()):
             provenance += f"- {cell(name)} rule digest: `{cell(digest)}`\n"
+    comparison = (
+        _markdown_comparison(report, baseline) if baseline is not None else ""
+    )
     return (
         text
         + provenance
+        + comparison
         + "\n\n## Limitations\n"
         + "\n".join("- " + cell(item) for item in report.limitations)
         + "\n"
@@ -349,7 +386,7 @@ def write(report: ScanReport, out: Path, fmt: str, baseline: ScanReport | None =
     made = []
     renderers = {
         "json": ("json", lambda: report.model_dump_json(indent=2)),
-        "markdown": ("md", lambda: markdown(report)),
+        "markdown": ("md", lambda: markdown(report, baseline)),
         "html": ("html", lambda: html(report, baseline)),
     }
     for name, (suffix, render) in renderers.items():
