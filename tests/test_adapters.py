@@ -1,6 +1,7 @@
 import subprocess
 
 from codeproof.adapters import imports, parse_findings, run, syntax
+from codeproof.config import semgrep_local_config
 from codeproof.process import BoundedRun
 
 
@@ -60,6 +61,75 @@ def test_findings_parsed_before_raw_truncation_and_stderr(monkeypatch, tmp_path)
     assert result.findings[0].rule == "F401"
     assert result.findings[0].line == 3
     assert "diagnostic" in result.raw_output
+
+
+def _capture_semgrep(monkeypatch):
+    captured: dict[str, object] = {}
+
+    def fake_run(argv, **kwargs):
+        captured["argv"] = list(argv)
+        captured["cwd"] = kwargs["cwd"]
+        return BoundedRun('{"results": []}', "", 0)
+
+    monkeypatch.setattr("shutil.which", lambda name: "/bin/semgrep")
+    monkeypatch.setattr("codeproof.adapters.run_bounded", fake_run)
+    return captured
+
+
+def test_semgrep_local_rules_are_contained_and_recorded(monkeypatch, tmp_path):
+    (tmp_path / "rules.yml").write_text("rules: []\n", encoding="utf-8")
+    (tmp_path / "rules.d").mkdir()
+    (tmp_path / "rules.d" / "extra.yml").write_text("rules: []\n", encoding="utf-8")
+    captured = _capture_semgrep(monkeypatch)
+
+    result = run("semgrep", tmp_path, "rules.yml", 5, ["."], ["tests"])
+    assert result.status == "passed"
+    assert captured["argv"] == [
+        "semgrep",
+        "scan",
+        "--config",
+        "rules.yml",
+        "--json",
+        "--error",
+        ".",
+    ]
+    assert captured["cwd"] == tmp_path
+    assert result.command == captured["argv"]
+
+    result = run("semgrep", tmp_path, "rules.d", 5, ["."], ["tests"])
+    assert captured["argv"][3] == "rules.d"
+    assert result.status == "passed"
+
+
+def test_semgrep_remote_rules_keep_offline_argv_evidence(monkeypatch, tmp_path):
+    captured = _capture_semgrep(monkeypatch)
+    result = run("semgrep", tmp_path, "p/python", 5, ["."], ["tests"])
+    assert captured["argv"][:4] == ["semgrep", "scan", "--config", "p/python"]
+    assert result.command == captured["argv"]
+    assert result.status == "passed"
+
+
+def test_semgrep_rejects_outside_traversal_and_symlink_configs(monkeypatch, tmp_path):
+    outside = tmp_path.parent / "codeproof-outside-rules.yml"
+    outside.write_text("rules: []\n", encoding="utf-8")
+    captured = _capture_semgrep(monkeypatch)
+    configs = [str(outside), "../codeproof-outside-rules.yml"]
+    link = tmp_path / "linked.yml"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pass
+    else:
+        assert semgrep_local_config(tmp_path, "linked.yml") is None
+        configs.append("linked.yml")
+
+    for config in configs:
+        captured.clear()
+        result = run("semgrep", tmp_path, config, 5, ["."], ["tests"])
+        assert result.status == "unavailable"
+        assert "contained local" in result.summary
+        assert "argv" not in captured
+        assert result.command[3] == "invalid"
 
 
 def test_supported_json_schemas():

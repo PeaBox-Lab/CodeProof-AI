@@ -11,8 +11,9 @@ code is correct.
 - CI and the GitHub Action install direct dependencies from
   [`requirements/ci.txt`](../requirements/ci.txt): Typer 0.28.0, Rich 14.3.4,
   Pydantic 2.14.3, PyYAML 6.0.3, pytest 8.4.2, Ruff 0.17.4, mypy 1.20.2,
-  Bandit 1.9.4, Semgrep 1.184.0 and pip-audit 2.10.1. The wheel-build toolchain
-  is pinned to build 1.6.1 and hatchling 1.33.0.
+  Bandit 1.9.4, Semgrep 1.184.0, pip-audit 2.10.1 and jsonschema 4.25.1
+  (dev/check only). The wheel-build toolchain is pinned to build 1.6.1 and
+  hatchling 1.33.0.
 - These are exact **direct-dependency constraints**, not a transitive lock file.
   Pip still resolves transitive packages with markers for each Python version.
   That keeps one small file usable across all four supported interpreters.
@@ -112,6 +113,19 @@ python scripts/check_packaging.py
   it. Only one scan, aggregate, repository change or local command runs at a
   time; conflicting submissions receive HTTP 409. The GUI reuses the CLI engine,
   so scores, gates, limitations and exit-code semantics are unchanged.
+- Semgrep config values are classified before execution. A bounded, relative,
+  symlink-free local rule file or directory is normalized to a POSIX path in
+  `CheckResult.command` and does not request network consent; `auto`, `p/...`,
+  registry, URL and multi-config values do. Absolute, traversal, missing or
+  otherwise invalid local paths produce an `unavailable` result without launching
+  Semgrep. Scores, gates and exit codes are unchanged.
+- SARIF exports are checked against a vendored SARIF 2.1.0 schema by
+  `scripts/check_sarif.py` in CI. The schema is package data, `jsonschema` comes
+  from the optional `checkers`/`dev` extras and is not a core runtime dependency,
+  and no runtime export behavior or report field changes.
+- The opt-in `scripts/benchmark_scale.py` probe documents 5,000-file timings and
+  parent/grandchild cancellation markers in `docs/performance-scale.json`. It is
+  not a load test or a guarantee about nested descendants.
 - `doctor --json` writes a raw JSON array on stdout, one object per built-in tool,
   with keys `tool`, `purpose`, `available`, `path` and `install`. `path` is `null`
   for built-in checks and unavailable executables; `install` is `null` when the
@@ -157,15 +171,18 @@ python scripts/check_packaging.py
 
 `python scripts/check_packaging.py` builds a wheel and verifies that it contains:
 
-- `codeproof/report_template.html` and the `web/` assets for the offline viewer;
+- `codeproof/report_template.html`, `codeproof/schemas/sarif-2.1.0.json` and the
+  `web/` assets for the offline viewer and offline SARIF schema check;
 - `codeproof/advice.py`, `codeproof/desktop.py`, `codeproof/evidence.py`, `codeproof/insights.py`, `codeproof/monorepo.py`, `codeproof/policy_packs.py`, `codeproof/templates.py`, `codeproof/extensions.py` and `codeproof/i18n.py`;
 - matching package/metadata versions, Apache-2.0 SPDX metadata with `LICENSE` and
   `NOTICE`, and the `codeproof` console-script entry point.
 
 ## Limits
 
-- Dependency resolution and Semgrep `auto`/pip-audit can use the network and
-  execute package tooling; use an isolated runner for untrusted manifests.
+- Dependency resolution, remote Semgrep configs (including `auto`) and
+  pip-audit can use the network and execute package tooling; use an isolated
+  runner for untrusted manifests. Local Semgrep rules are confined to the
+  repository, but Semgrep itself is not an OS-level sandbox.
 - The compatibility matrix covers the listed interpreters and pins, not every
   historical checker release. Supported checker versions are those in the pin
   file; older output shapes are handled as raw evidence when they cannot be

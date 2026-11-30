@@ -81,7 +81,7 @@ Current release: **1.6.0 — Switchable local workspace** (validated local folde
 - `codeproof next REPORT.json` plus a short `scan`/`quickstart` summary (`--no-next` opt-out); the same plan appears in the GUI, Markdown, self-contained HTML, job summary and `/api/advice`.
 - Suggested commands sanitize tool-provided paths; no check is run, no file is changed, and no finding is invented.
 - Documented stability contract (`docs/compatibility.md`), action-plan contract (`docs/next-actions.md`), wheel packaging check for the new module, and version 1.0.0.
-- Remaining GA items (policy-pack provenance and monorepo aggregation) stay explicitly planned rather than implied.
+- Policy-pack provenance and monorepo aggregation were recorded here as planned and later delivered in v1.2 and v1.3; pack provenance is checksum-only, not a signature or identity claim.
 - 134 passing tests; Ruff, mypy, `node --check`, viewer/i18n/packaging checks and YAML parsing pass.
 
 ### v1.1.0 — Guided insights & review-only drafts — **delivered**
@@ -170,6 +170,19 @@ Current release: **1.6.0 — Switchable local workspace** (validated local folde
 - The stable array contract is documented in `README.md` and `docs/compatibility.md`: each row has `tool`, `purpose`, `available`, `path` and `install`. Built-in checks report `path: null`; missing optional tools keep the exact `pip install 'codeproof-ai[checkers]'` or `[audit]` hint.
 - A CLI regression test covers a 200+ character path, both install extras and built-in tool rows. Plain `doctor`, scores, gates, exit codes, report schema and version are unchanged.
 - 204 passing tests; Ruff, mypy, `node --check`, viewer/i18n/accessibility/packaging checks and YAML parsing pass. The package version remains 1.6.0; no release, tag or commit was created for this candidate.
+
+### v1.14 candidate — Hardening and documentation freshness — **delivered in working tree**
+- SARIF exports are validated in CI against an offline, vendored SARIF 2.1.0 schema. `jsonschema` is check-only from the optional `checkers`/`dev` extras, not a core runtime dependency; the schema is wheel-verified, and GitHub Action consumers need no new core runtime dependency.
+- Semgrep configs are classified before execution: contained relative local files/directories run with normalized POSIX argv and no network consent; `auto`, registry, URL and multi-config values require network consent; absolute, traversal, symlink, missing or malformed local paths become `unavailable` without launching the tool. Advice and monorepo/workspace consent use the same classification.
+- Lockfile coverage adds `uv.lock`, direct `requirements.txt`, precedence/fallback, command/evidence and hostile/malformed input regressions without changing auditor results. `annotate` verifies containment and existing lines, rejects absolute/traversal/symlink paths, and still escapes bounded annotations.
+- Deterministic cancellation-contract tests cover Windows `taskkill /T /F`, POSIX process-group kill and direct-child fallback. An opt-in 5,000-file probe records observed discovery/fingerprint/scan timings and parent→grandchild markers in `docs/performance-scale.json`; it is not a load test and does not claim escape-proof nested cancellation.
+- Stale audit, performance, workspace, extension, compatibility, README and roadmap claims are corrected. 232 passing tests; Ruff, mypy, `node --check`, SARIF/viewer/i18n/accessibility/packaging checks and YAML parsing pass. The package version remains 1.6.0; no release, tag or commit was created for this candidate.
+
+### v1.15 candidate — Measurement completeness — **delivered in working tree**
+- `scripts/benchmark.py` preserves all timing keys and adds traced Python heap peaks per fixture, UTF-8 report sizes from the existing JSON/Markdown/HTML/SARIF renderers, a forced adapter-error rate, and a missing optional/required-tool decision matrix. `tracemalloc` is named honestly as Python heap, not process RSS.
+- `docs/performance.json` and `docs/performance.md` are regenerated and document the measurements, synthetic scope and honest limits; `docs/audit.md` and `docs/roadmap.md` no longer overclaim what was measured.
+- Stale GA, extension, workspace and SARIF dependency wording is corrected without changing policy-pack, plugin, normalization or `jsonschema` contracts. A CLI compare regression now covers `rules_changed` in both text and JSON, closing the uncovered execution-condition notice claim.
+- 237 passing tests; Ruff, mypy, `node --check`, SARIF/viewer/i18n/accessibility/packaging checks and YAML parsing pass. The package version remains 1.6.0; no release, tag or commit was created for this candidate.
 
 ## Status notes
 

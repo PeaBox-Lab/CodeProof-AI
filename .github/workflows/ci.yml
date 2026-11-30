@@ -33,6 +33,8 @@ jobs:
         run: mypy src/codeproof
       - name: Tests
         run: pytest -q
+      - name: SARIF schema
+        run: python scripts/check_sarif.py
       - name: Viewer equivalence
         run: python scripts/check_viewer.py
       - name: Localization and accessibility

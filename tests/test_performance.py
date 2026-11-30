@@ -1,16 +1,23 @@
+import json
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from typer.testing import CliRunner
 
+from codeproof import process
 from codeproof.cache import CACHEABLE, cache_dir, clear, stats
 from codeproof.cli import app
 from codeproof.config import CheckConfig, Config
 from codeproof.core import scan
 from codeproof.models import CheckResult, ScanReport, Status
 from codeproof.process import BoundedRun, _TailBuffer, run_bounded
+from codeproof.reporting import html as render_html
+from codeproof.reporting import markdown, sarif
+from scripts import benchmark
 
+ROOT = Path(__file__).resolve().parents[1]
 runner = CliRunner()
 
 
@@ -65,6 +72,150 @@ def test_run_bounded_timeout_terminates_the_process_tree(tmp_path):
         raise AssertionError("expected a timeout")
     time.sleep(0.2)
     assert not marker.exists(), "child survived the timeout"
+
+
+class _FakeProc:
+    pid = 4242
+
+    def __init__(self):
+        self.killed = False
+
+    def poll(self):
+        return None
+
+    def kill(self):
+        self.killed = True
+
+
+def test_kill_tree_contract_on_windows(monkeypatch):
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(process.sys, "platform", "win32")
+    monkeypatch.setattr(process.subprocess, "run", fake_run)
+    proc = _FakeProc()
+    process.kill_tree(proc)
+
+    assert calls[0][0] == ["taskkill", "/PID", "4242", "/T", "/F"]
+    assert calls[0][1]["check"] is False
+    assert proc.killed is False
+
+
+def test_kill_tree_contract_on_posix(monkeypatch):
+    calls = []
+    monkeypatch.setattr(process.sys, "platform", "linux")
+    monkeypatch.setattr(process.signal, "SIGKILL", 9, raising=False)
+    monkeypatch.setattr(process.os, "getpgid", lambda pid: 777, raising=False)
+    monkeypatch.setattr(
+        process.os,
+        "killpg",
+        lambda pgid, signal_number: calls.append((pgid, signal_number)),
+        raising=False,
+    )
+    proc = _FakeProc()
+    proc.pid = 777  # a new-session leader's pid is its process-group id
+    process.kill_tree(proc)
+
+    assert calls == [(777, 9)]
+    assert proc.killed is False
+
+
+def test_kill_tree_falls_back_to_direct_child(monkeypatch):
+    def blocked(*args, **kwargs):
+        raise OSError("cancellation blocked")
+
+    monkeypatch.setattr(process.sys, "platform", "win32")
+    monkeypatch.setattr(process.subprocess, "run", blocked)
+    proc = _FakeProc()
+    process.kill_tree(proc)
+    assert proc.killed is True
+
+
+def test_scale_artifact_records_bounded_observations():
+    data = json.loads(
+        (ROOT / "docs/performance-scale.json").read_text(encoding="utf-8")
+    )
+    assert data["files"] >= 1000
+    assert data["runs"] >= 2
+    assert set(data["metrics"]) >= {
+        "discovery_seconds",
+        "fingerprint_seconds",
+        "scan_seconds",
+    }
+    assert data["cancellation"]["attempts"] >= 2
+    for observation in data["cancellation"]["observations"]:
+        assert set(observation) == {
+            "timed_out",
+            "parent_survived",
+            "grandchild_survived",
+        }
+    assert any("not a load test" in item for item in data["limits"])
+
+
+def test_performance_artifact_records_measurement_completeness():
+    data = json.loads((ROOT / "docs/performance.json").read_text(encoding="utf-8"))
+    assert set(data["fixtures"]) == set(benchmark.FIXTURES)
+    for label in benchmark.FIXTURES:
+        assert data["fixtures"][label]["peak_traced_bytes"] > 0
+    assert "tracemalloc" in data["memory"]["method"]
+    assert set(data["memory"]["fixtures"]) == set(benchmark.FIXTURES)
+    assert set(data["report_sizes_bytes"]) == {"json", "markdown", "html", "sarif"}
+    assert all(size > 0 for size in data["report_sizes_bytes"].values())
+    assert data["adapter_behavior"]["errors"] == data["adapter_behavior"]["results"]
+    assert data["adapter_behavior"]["rate"] == 1.0
+    for scenario in data["policy_decisions"].values():
+        assert scenario["policy_passed"] is scenario["expected_pass"]
+    assert any("tracemalloc" in item for item in data["limits"])
+
+
+def test_peak_traced_bytes_records_python_heap_only():
+    holder: list[bytearray] = []
+    peak = benchmark.peak_traced_bytes(lambda: holder.append(bytearray(64 * 1024)))
+    assert peak >= 64 * 1024
+    assert len(holder) == 1
+
+
+def test_report_sizes_use_existing_renderers(tmp_path):
+    report = sample(tmp_path)
+    assert benchmark.report_sizes(report) == {
+        "json": len(report.model_dump_json(indent=2).encode("utf-8")),
+        "markdown": len(markdown(report).encode("utf-8")),
+        "html": len(render_html(report).encode("utf-8")),
+        "sarif": len(json.dumps(sarif(report), indent=2).encode("utf-8")),
+    }
+
+
+def test_forced_adapter_errors_are_bounded_evidence(tmp_path):
+    benchmark.make_fixture(tmp_path, 2)
+    cfg = Config(
+        required_tools=[],
+        source_paths=["src"],
+        checks={
+            "syntax": CheckConfig(weight=100),
+            "ruff": CheckConfig(weight=1),
+        },
+    )
+    observed = benchmark.forced_adapter_errors(tmp_path, cfg, rounds=2)
+    assert observed["rounds"] == 2
+    assert observed["results"] == 4
+    assert observed["errors"] == 4
+    assert observed["rate"] == 1.0
+
+
+def test_policy_decisions_for_missing_optional_and_required_tools(tmp_path):
+    benchmark.make_fixture(tmp_path, 2)
+    observed = benchmark.policy_decisions(tmp_path)
+    optional = observed["optional_unavailable"]
+    required = observed["required_unavailable"]
+    assert optional["expected_pass"] is True
+    assert optional["policy_passed"] is True
+    assert optional["excluded_optional"] == ["ruff"]
+    assert required["expected_pass"] is False
+    assert required["policy_passed"] is False
+    assert required["excluded_optional"] == []
 
 
 def test_safe_defaults_and_network_checks_are_not_cacheable():

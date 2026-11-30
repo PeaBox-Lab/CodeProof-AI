@@ -7,7 +7,12 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .config import SEVERITY_RANK, normalize_severity
+from .config import (
+    SEVERITY_RANK,
+    normalize_severity,
+    semgrep_local_config,
+    semgrep_uses_network,
+)
 from .extensions import (
     AdapterContext,
     get_runner,
@@ -113,16 +118,14 @@ def _execution_context(root: Path, cfg) -> dict[str, Any]:
     semgrep = cfg.checks.get("semgrep")
     if semgrep and semgrep.enabled and semgrep.config:
         config = semgrep.config[:500]
-        candidate = Path(config)
         digest = None
-        try:
-            resolved = (
-                candidate if candidate.is_absolute() else root / candidate
-            ).resolve(strict=True)
-            if resolved.is_relative_to(root.resolve()):
-                digest = _file_digest(resolved)
-        except (OSError, RuntimeError, ValueError):
-            pass
+        local = semgrep_local_config(root, semgrep.config)
+        if local is not None:
+            digest = _file_digest(local)
+        elif not semgrep_uses_network(semgrep.config):
+            # Invalid local paths are not hashed as files, but the config string
+            # is bounded before it contributes to the digest.
+            digest = None
         context["rule_digests"]["semgrep"] = digest or _context_digest(
             {"config": config}
         )

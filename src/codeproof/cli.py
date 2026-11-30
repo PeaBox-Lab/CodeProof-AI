@@ -5,7 +5,7 @@ import re
 import shutil
 import textwrap
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Any
 
 import typer
@@ -36,7 +36,7 @@ from .evidence import provenance as bundle_provenance
 from .evidence import read as read_bundle
 from .evidence import to_json as bundle_to_json
 from .extensions import ENTRY_POINT_GROUP, EXTENSION_API_VERSION, registry
-from .insights import insights_for
+from .insights import MAX_FILE_BYTES, insights_for
 from .models import ScanReport
 from .monorepo import aggregate as aggregate_projects
 from .monorepo import projects_for
@@ -1365,6 +1365,48 @@ def history_command(
         typer.echo(rendered)
 
 
+def _annotation_location(
+    root: Path, raw_path: str | None, line: int | None
+) -> tuple[str | None, int | None]:
+    """Return a safe relative path and an existing line, when both can be verified."""
+    if not raw_path:
+        return None, None
+    normalized = raw_path.replace("\\", "/")
+    candidate = PurePosixPath(normalized)
+    if (
+        not candidate.parts
+        or re.match(r"^[A-Za-z]:", normalized)
+        or candidate.is_absolute()
+        or ".." in candidate.parts
+    ):
+        return None, None
+    relative = candidate.as_posix()
+    base = root.resolve()
+    original = base.joinpath(*candidate.parts)
+    if original.is_symlink():
+        return None, None
+    target = original.resolve()
+    if target != base and base not in target.parents:
+        return None, None
+    saved_line = (
+        line
+        if isinstance(line, int) and not isinstance(line, bool) and line > 0
+        else None
+    )
+    try:
+        if not target.is_file() or target.stat().st_size > MAX_FILE_BYTES:
+            # A moved report may no longer have its source. Keep the relative
+            # location, but do not claim a line that cannot be verified.
+            return relative, None
+        line_count = len(target.read_text(encoding="utf-8").splitlines())
+    except (OSError, UnicodeError, ValueError):
+        return relative, None
+    verified_line = (
+        saved_line if saved_line is not None and saved_line <= line_count else None
+    )
+    return relative, verified_line
+
+
 @app.command()
 def annotate(
     report: Annotated[Path, typer.Argument(help="Saved codeproof-report.json")],
@@ -1375,6 +1417,7 @@ def annotate(
 ):
     """Emit GitHub workflow annotations and an optional job summary."""
     data = read_report(report)
+    root = Path(data.target)
     emitted = 0
     for check in data.results:
         for finding in check.findings:
@@ -1383,17 +1426,20 @@ def annotate(
             level = finding.level.lower()
             command = "error" if level in {"error", "high", "critical"} else "warning"
             properties = []
-            if finding.path and ".." not in Path(finding.path).parts:
+            location, located_line = _annotation_location(
+                root, finding.path, finding.line
+            )
+            if location:
                 safe = (
-                    finding.path.replace("%", "%25")
+                    location.replace("%", "%25")
                     .replace("\r", "%0D")
                     .replace("\n", "%0A")
                     .replace(":", "%3A")
                     .replace(",", "%2C")
                 )
                 properties.append(f"file={safe}")
-            if finding.line and finding.line > 0:
-                properties.append(f"line={finding.line}")
+            if located_line:
+                properties.append(f"line={located_line}")
             prefix = (
                 f"::{command} {','.join(properties)}::"
                 if properties

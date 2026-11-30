@@ -81,7 +81,10 @@ executable separately if you want to run the first example.
   the external tool can execute it, and let the browser/workspace consent gate
   do its job.
 - Mark `network=True` for tools that may contact a service so the local
-  workspace asks before scanning.
+  workspace asks before scanning. Built-in Semgrep is config-aware: a contained
+  local rule file or directory does not request network consent, while `auto`,
+  registry, URL and multi-config values do. Third-party adapters still declare
+  their own capability flags.
 - Keep `cacheable=False` unless results are deterministic for the workspace
   fingerprint, tool version and check config. Network-backed checks are never
   cached. Cache keys include `codeproof`, Python and tool versions.
@@ -105,12 +108,15 @@ python scripts/benchmark_workers.py --runs 5 --output docs/performance-workers.j
 ```
 
 It registers eight simulated I/O-bound adapters and measures only pool
-scheduling; it does not measure any real checker. See
-[docs/performance.md](performance.md) for the recorded run and honest limits.
+scheduling; it does not measure any real checker. A separate opt-in
+`scripts/benchmark_scale.py` probe measures a 5,000-file fixture and records
+parent/grandchild cancellation markers. See [docs/performance.md](performance.md)
+for the recorded runs and honest limits.
 
-## What is not in v1.0
+## Scope boundaries
 
-- No policy packs with cryptographic provenance (planned for v1.0 GA).
+- Policy packs are delivered with SHA-256 checksum provenance, but no signature,
+  identity or correctness guarantee is claimed (`docs/policy-packs.md`).
 - No multi-language runner abstraction that changes the report schema; the
   stable boundary is `CheckResult` and the report models in `models.py`.
 - No automatic discovery from the scanned repository and no remote plugin

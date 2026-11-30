@@ -4,95 +4,145 @@
     "small": {
       "files": 10,
       "discovery_seconds": {
-        "min": 0.0036,
-        "p50": 0.0041,
-        "p95": 0.0058,
-        "max": 0.0058,
-        "mean": 0.0043
+        "min": 0.0083,
+        "p50": 0.0131,
+        "p95": 0.0152,
+        "max": 0.0152,
+        "mean": 0.012
       },
       "fingerprint_seconds": {
-        "min": 0.0082,
-        "p50": 0.0089,
-        "p95": 0.0096,
-        "max": 0.0096,
-        "mean": 0.0089
+        "min": 0.0152,
+        "p50": 0.0181,
+        "p95": 0.0243,
+        "max": 0.0243,
+        "mean": 0.0184
       },
       "scan_seconds": {
-        "min": 0.0479,
-        "p50": 0.0492,
-        "p95": 0.0614,
-        "max": 0.0614,
-        "mean": 0.0512
+        "min": 0.0697,
+        "p50": 0.0892,
+        "p95": 0.1643,
+        "max": 0.1643,
+        "mean": 0.1048
       },
       "cached_scan_seconds": {
-        "min": 0.0522,
-        "p50": 0.0533,
-        "p95": 0.0541,
-        "max": 0.0541,
-        "mean": 0.0532
-      }
+        "min": 0.0878,
+        "p50": 0.1005,
+        "p95": 0.1749,
+        "max": 0.1749,
+        "mean": 0.1175
+      },
+      "peak_traced_bytes": 42906
     },
     "medium": {
       "files": 200,
       "discovery_seconds": {
-        "min": 0.074,
-        "p50": 0.0746,
-        "p95": 0.0809,
-        "max": 0.0809,
-        "mean": 0.0767
+        "min": 0.1218,
+        "p50": 0.1295,
+        "p95": 0.1714,
+        "max": 0.1714,
+        "mean": 0.1375
       },
       "fingerprint_seconds": {
-        "min": 0.1573,
-        "p50": 0.1666,
-        "p95": 0.2428,
-        "max": 0.2428,
-        "mean": 0.1899
+        "min": 0.3085,
+        "p50": 0.3612,
+        "p95": 0.4416,
+        "max": 0.4416,
+        "mean": 0.3708
       },
       "scan_seconds": {
-        "min": 0.3193,
-        "p50": 0.3366,
-        "p95": 0.3714,
-        "max": 0.3714,
-        "mean": 0.3468
+        "min": 0.3625,
+        "p50": 0.4131,
+        "p95": 0.4772,
+        "max": 0.4772,
+        "mean": 0.4148
       },
       "cached_scan_seconds": {
-        "min": 0.2488,
-        "p50": 0.2789,
-        "p95": 0.2953,
-        "max": 0.2953,
-        "mean": 0.2767
-      }
+        "min": 0.2473,
+        "p50": 0.2677,
+        "p95": 0.351,
+        "max": 0.351,
+        "mean": 0.2937
+      },
+      "peak_traced_bytes": 331535
     },
     "large": {
       "files": 1000,
       "discovery_seconds": {
-        "min": 0.9812,
-        "p50": 1.2988,
-        "p95": 2.4677,
-        "max": 2.4677,
-        "mean": 1.5415
+        "min": 0.5628,
+        "p50": 0.6874,
+        "p95": 0.9658,
+        "max": 0.9658,
+        "mean": 0.7076
       },
       "fingerprint_seconds": {
-        "min": 1.3352,
-        "p50": 1.5406,
-        "p95": 2.0601,
-        "max": 2.0601,
-        "mean": 1.612
+        "min": 1.1589,
+        "p50": 1.3794,
+        "p95": 1.7327,
+        "max": 1.7327,
+        "mean": 1.4421
       },
       "scan_seconds": {
-        "min": 1.6577,
-        "p50": 1.6928,
-        "p95": 2.242,
-        "max": 2.242,
-        "mean": 1.7944
+        "min": 1.1363,
+        "p50": 1.4684,
+        "p95": 1.5798,
+        "max": 1.5798,
+        "mean": 1.4158
       },
       "cached_scan_seconds": {
-        "min": 1.4946,
-        "p50": 1.5639,
-        "p95": 1.7168,
-        "max": 1.7168,
-        "mean": 1.5729
+        "min": 1.1223,
+        "p50": 1.2966,
+        "p95": 2.4261,
+        "max": 2.4261,
+        "mean": 1.5546
+      },
+      "peak_traced_bytes": 1543886
+    }
+  },
+  "memory": {
+    "method": "tracemalloc Python heap peak in bytes; not process RSS",
+    "fixtures": {
+      "small": {
+        "scan_peak_bytes": 42906
+      },
+      "medium": {
+        "scan_peak_bytes": 331535
+      },
+      "large": {
+        "scan_peak_bytes": 1543886
       }
     }
-  }
+  },
+  "report_sizes_bytes": {
+    "json": 1593,
+    "markdown": 762,
+    "html": 18907,
+    "sarif": 276
+  },
+  "adapter_behavior": {
+    "rounds": 5,
+    "results": 10,
+    "errors": 10,
+    "rate": 1.0
+  },
+  "policy_decisions": {
+    "optional_unavailable": {
+      "expected_pass": true,
+      "policy_passed": true,
+      "score": 100.0,
+      "excluded_optional": [
+        "ruff"
+      ]
+    },
+    "required_unavailable": {
+      "expected_pass": false,
+      "policy_passed": false,
+      "score": 99.01,
+      "excluded_optional": []
+    }
+  },
+  "limits": [
+    "Synthetic fixtures and syntax-only scans; not a checker benchmark.",
+    "tracemalloc sees Python allocations only, not native memory or OS RSS.",
+    "Adapter failures and missing tools are scripted scenarios, not live tool rates."
+  ]
 }

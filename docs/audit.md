@@ -1,6 +1,6 @@
 # CodeProof AI — codebase audit
 
-Audit date: 2026-11-28. Scope: current `src/codeproof`, `tests`, `action.yml`, packaging, docs, and workspace assets. This is a product and engineering audit, not a formal security certification.
+Audit date: 2026-11-30. Scope: current `src/codeproof`, `tests`, `scripts`, `action.yml`, packaging, docs, and workspace assets. This is a product and engineering audit, not a formal security certification.
 
 ## What the product already does well
 
@@ -10,7 +10,7 @@ Audit date: 2026-11-28. Scope: current `src/codeproof`, `tests`, `action.yml`, p
 - Deterministic file traversal prunes environments and caches, skips symlinks, and deduplicates overlapping roots.
 - Reports escape untrusted text, include SARIF locations safely, and the HTML report is self-contained with offline filters.
 - Workspace history is durable in SQLite, bounded, and protected by loopback binding, token checks, Origin/Host validation, and restrictive CSP.
-- 128 automated tests cover policy integrity, adapters, reports, CLI, history, HTTP behavior, schema contracts, bounded processes, caching, git-diff scoping, stable finding identity, templates, static viewer equivalence, catalog integrity, extension contracts, wheel packaging, checker-version fixtures, hostile input and the revamp features added below.
+- 232 automated tests cover policy integrity, adapters, reports, CLI, history, HTTP behavior, schema contracts, bounded processes, caching, git-diff scoping, stable finding identity, templates, static viewer equivalence, catalog integrity, extension contracts, wheel packaging, checker-version fixtures, hostile input, SARIF schema validation and the candidate features added below.
 
 ## Findings and decisions
 
@@ -33,6 +33,7 @@ Audit date: 2026-11-28. Scope: current `src/codeproof`, `tests`, `action.yml`, p
 | P2 | Workspace relied on mouse-first controls, English-only chrome and one dark-mode toggle | Keyboard, screen-reader, low-vision and non-English users faced avoidable friction | **Delivered in v0.7:** skip link, visible focus, labeled live regions, table captions, dialog focus return, `en`/`es`/`fr` catalog, browser-locale dates, high-contrast and reduced-motion support, with CI validation. |
 | P2 | The adapter engine was hard-coded to one language and one process model | New checkers and languages required editing core files; worker behavior was not measured | **Delivered in v0.8:** explicit installed-adapter API, replaceable runner, opt-in plugin policy/CLI loading, bounded command adapter, two example adapters and published worker benchmarks (`docs/extensions.md`). |
 | P2 | CI dependencies floated inside ranges, wheel contents were assumed, and hostile plugin/tool text could abort a scan | Upstream drift or malformed output could break every supported Python version | **Delivered in v0.9:** pinned direct toolchain, weekly compatibility canary, wheel asset/metadata smoke test, additive config/report contracts, checker-version fixtures and bounded adapter/plugin error evidence (`docs/compatibility.md`). |
+| P2 | SARIF, Semgrep offline behavior, lockfile fixtures, annotation locations, scale limits and docs had gaps | Consumers could trust an unvalidated export, over-request network consent, emit stale annotation locations, or read stale claims | **Delivered in working tree (v1.14 candidate):** vendored SARIF 2.1.0 CI check with no runtime dependency; contained local Semgrep configs with accurate consent; lockfile/annotation regressions; deterministic cancellation contracts and an opt-in 5,000-file artifact; refreshed documentation. |
 | P3 | Hosted team workflows are absent | Some teams want shared history and queues | **Deferred:** requires identity, isolated workers, quotas, residency, and security design before any hosted claim. |
 
 ## Architectural assessment
@@ -41,8 +42,8 @@ The current architecture is a good fit for the product: a small Python package w
 
 Recommended scaling sequence:
 
-1. Measure before optimizing: fixture-based p50/p95 timings, peak memory, adapter error rates, and report sizes. **Done:** `scripts/benchmark.py`, `docs/performance.json` and `docs/performance.md`.
-2. Add bounded/streamed subprocess output and process-tree cancellation. **Done.**
+1. Measure before optimizing: fixture-based p50/p95 timings, traced Python heap peaks, scripted adapter error rates, missing-tool decisions, and report sizes. **Done:** `scripts/benchmark.py`, `docs/performance.json` and `docs/performance.md`; process RSS and real checker failure rates remain out of scope.
+2. Add bounded/streamed subprocess output and process-tree cancellation. **Done**; deterministic contract tests and an opt-in 5,000-file marker probe record the best-effort limit without claiming load testing.
 3. Add a content-addressed cache keyed by source hash, policy, lockfiles, tool versions, and Python version. **Done.**
 4. Add changed-file/diff-scoped scans and baseline policies only after findings identity is stable. **Done in v0.5:** stable identity, changed-line scoping, grouped comparison and history export.
 5. Consider a hosted service only after the security and operating model is designed. **Deferred.**
@@ -51,14 +52,18 @@ Recommended scaling sequence:
 
 - `ruff check src tests scripts examples` — clean.
 - `mypy src/codeproof` — clean.
-- `pytest -q` — 128 passed.
+- `pytest -q` — 237 passed.
+- `python scripts/benchmark.py --runs 5 --output docs/performance.json` — additive timings, traced heap peaks, scripted adapter/missing-tool decisions and report sizes recorded offline.
+- `python scripts/check_sarif.py` — emitted SARIF validates against the vendored 2.1.0 schema offline.
 - `python scripts/check_viewer.py` — self-contained viewer, embedded comparison and tamper rejection verified.
 - `python scripts/check_i18n.py` — catalog parity, UI key coverage and a11y hooks verified.
-- `python scripts/check_packaging.py` — wheel assets, version metadata and CLI entry point verified.
+- `python scripts/check_a11y.py` — static WCAG 2.2 AA source audit reports no findings.
+- `python scripts/check_packaging.py` — wheel assets (including the SARIF schema), version metadata and CLI entry point verified.
 - Serve smoke — workspace assets (`/`, `/app.js`, `/app.css`) and `/api/changes`, `/api/compare`, `/api/i18n` returned 200 locally; CI checks also cover `scripts/` and `examples/`.
 
 ## Engineering limits
 
+- Process cancellation is best-effort and restricted by OS policy; a process that deliberately changes group/session or blocks `taskkill`/`killpg` can escape. The deterministic tests check which kill path is selected, and `docs/performance-scale.json` records observed parent/grandchild markers for three runs only.
 - Changed-line scoping uses textual git hunks, not semantic analysis. Renames and generated files are not tracked automatically; include relevant files in `source_paths` and use `--whole-files` when line numbers are unreliable.
 - Finding identity is a normalized fingerprint, not a semantic guarantee. Edited messages and duplicate findings can affect grouping; full JSON evidence remains the source of truth.
 - History exports read the local SQLite database with bounded retention; they are not an immutable or shared audit trail.

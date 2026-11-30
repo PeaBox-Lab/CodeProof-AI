@@ -21,7 +21,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from . import __version__
-from .config import load
+from .config import load, semgrep_uses_network
 from .core import grade, scan
 from .extensions import registry
 from .files import EXCLUDED
@@ -238,18 +238,19 @@ def capabilities(cfg, root: Path) -> tuple[list[str], bool, bool]:
     """Report enabled checks and the consent a project scan would require."""
     enabled = [name for name, check in cfg.checks.items() if check.enabled]
     execution = bool(set(enabled) & {"pytest", "imports", "pip-audit", "mypy"})
-    semgrep_config = (
-        cfg.checks["semgrep"].config or "auto" if "semgrep" in cfg.checks else "auto"
-    )
+    semgrep_config = cfg.checks["semgrep"].config if "semgrep" in cfg.checks else None
     network = "pip-audit" in enabled or (
-        "semgrep" in enabled
-        and (semgrep_config == "auto" or not (root / semgrep_config).exists())
+        "semgrep" in enabled and semgrep_uses_network(semgrep_config)
     )
     for name in enabled:
         adapter = registry.get(name)
         if adapter is None:
             continue
         execution = execution or adapter.executes_code
+        if name == "semgrep":
+            # Config-specific classification is authoritative for Semgrep; the
+            # built-in adapter's generic network flag is intentionally skipped.
+            continue
         network = network or adapter.network
     return enabled, execution, network
 
@@ -261,7 +262,7 @@ def project_overview(root: Path, explicit: Path | None = None) -> dict[str, Any]
     for entry in entries:
         project = _safe_path(root, entry["path"], directory=True)
         source = _policy_source(root, project, entry.get("policy"))
-        _, execution, network = capabilities(load(project, source), root)
+        _, execution, network = capabilities(load(project, source), project)
         records.append(
             {
                 "name": entry["name"],

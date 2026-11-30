@@ -142,7 +142,8 @@ def test_hostile_report_text_is_escaped_in_exports(tmp_path):
     path.write_text(report.model_dump_json())
     result = runner.invoke(app, ["annotate", str(path)])
     assert result.exit_code == 0
-    assert "::error file=app.py,line=1::" in result.output
+    assert "::error file=app.py::" in result.output
+    assert "line=" not in result.output
     assert "%25" in result.output
 
 

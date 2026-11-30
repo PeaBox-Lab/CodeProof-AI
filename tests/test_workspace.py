@@ -137,6 +137,18 @@ def test_execution_and_network_opt_ins(tmp_path):
     assert workspace.metadata()["profiles"]["security"]["network"]
 
 
+def test_local_semgrep_rules_do_not_require_network_consent(tmp_path):
+    (tmp_path / "rules.yml").write_text("rules: []\n", encoding="utf-8")
+    (tmp_path / ".codeproof.yml").write_text(
+        "required_tools: [semgrep]\nchecks:\n  semgrep: {config: rules.yml}\n",
+        encoding="utf-8",
+    )
+    workspace = Workspace(tmp_path)
+    profiles = workspace.metadata()["profiles"]
+    assert profiles["quick"]["network"] is False
+    assert "semgrep" in profiles["quick"]["tools"]
+
+
 @pytest.fixture
 def api_server(root):
     workspace = Workspace(root)

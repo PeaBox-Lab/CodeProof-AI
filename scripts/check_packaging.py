@@ -19,6 +19,7 @@ REQUIRED_ASSETS = {
     "codeproof/advice.py",
     "codeproof/desktop.py",
     "codeproof/report_template.html",
+    "codeproof/schemas/sarif-2.1.0.json",
     "codeproof/templates.py",
     "codeproof/evidence.py",
     "codeproof/extensions.py",

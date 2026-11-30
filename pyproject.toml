@@ -11,7 +11,7 @@ license="Apache-2.0"
 license-files=["LICENSE", "NOTICE"]
 dependencies=["typer>=0.12,<1","rich>=13.7,<15","pydantic>=2.7,<3","PyYAML>=6,<7"]
 [project.optional-dependencies]
-checkers=["pytest>=8,<10","ruff>=0.6,<1","mypy>=1.11,<2","bandit>=1.7,<2","semgrep>=1.80,<2"]
+checkers=["pytest>=8,<10","jsonschema>=4.25,<5","ruff>=0.6,<1","mypy>=1.11,<2","bandit>=1.7,<2","semgrep>=1.80,<2"]
 audit=["pip-audit>=2.7,<3"]
 desktop=["pywebview>=5,<6"]
 dev=["codeproof-ai[checkers,audit,desktop]", "types-PyYAML>=6,<7", "build>=1.2,<2", "hatchling>=1.25,<2"]
@@ -21,6 +21,7 @@ codeproof="codeproof.cli:app"
 packages=["src/codeproof"]
 include=[
   "src/codeproof/report_template.html",
+  "src/codeproof/schemas/sarif-2.1.0.json",
   "src/codeproof/web/app.css",
   "src/codeproof/web/app.js",
   "src/codeproof/web/index.html",

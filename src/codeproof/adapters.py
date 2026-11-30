@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from .config import normalize_severity
+from .config import normalize_severity, semgrep_local_config, semgrep_uses_network
 from .files import python_files
 from .models import CheckResult, Finding, Status
 from .process import run_bounded
@@ -303,6 +303,10 @@ def _requirement_line(name: str, version: str) -> str | None:
     version = version.strip().strip("\"'")
     if not name or not version or version.startswith(("git+", "file:", "-e")):
         return None
+    if len(name) > 200 or len(version) > 100:
+        return None
+    if any(ord(char) < 32 or ord(char) == 127 for char in name + version):
+        return None
     while version and version[0] in "=<>!~":
         version = version[1:].strip()
     if not version or any(char in version for char in (">", "<", "~", "!", "*", " ")):
@@ -411,6 +415,21 @@ def run(
     cmd = commands.get(name)
     if not cmd:
         return CheckResult(name=name, status=Status.skipped, summary="unknown adapter")
+    if name == "semgrep":
+        local_rules = semgrep_local_config(root, cfg)
+        if local_rules is not None:
+            cmd[3] = local_rules.relative_to(root.resolve()).as_posix()
+        elif not semgrep_uses_network(cfg):
+            cmd[3] = "invalid"
+            return CheckResult(
+                name=name,
+                status=Status.unavailable,
+                command=cmd,
+                summary=(
+                    "Semgrep config must be a contained local rule file/directory "
+                    "or a remote rule reference"
+                ),
+            )
     audit_evidence: dict[str, str] = {}
     if name == "pip-audit":
         manifest = _audit_manifest(root)

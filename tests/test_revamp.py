@@ -1,8 +1,10 @@
 import json
+from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
-from codeproof.adapters import _audit_manifest, run
+from codeproof.adapters import _audit_manifest, _requirement_line, run
 from codeproof.cli import app
 from codeproof.config import DEFAULT, CheckConfig, Config, load, preset_config
 from codeproof.core import scan
@@ -140,6 +142,7 @@ def test_export_compare_and_annotate_cli(tmp_path):
     assert compared.exit_code == 0
     assert "Score change: +10.00" in compared.output
 
+    (tmp_path / "app.py").write_text("one\ntwo\nthree\n", encoding="utf-8")
     summary = tmp_path / "summary.md"
     annotated = runner.invoke(
         app, ["annotate", str(after_path), "--summary", str(summary)]
@@ -161,8 +164,16 @@ def test_serve_and_desktop_expose_retention_option():
 def test_compare_reports_execution_conditions_in_cli(tmp_path):
     before = sample_report(tmp_path, score=80, message="old")
     after = sample_report(tmp_path, score=80, message="old")
-    before.execution_context = {"python_version": "3.11.0", "platform": "Linux x86_64"}
-    after.execution_context = {"python_version": "3.12.0", "platform": "Windows AMD64"}
+    before.execution_context = {
+        "python_version": "3.11.0",
+        "platform": "Linux x86_64",
+        "rule_digests": {"ruff": "abcdef1234567890"},
+    }
+    after.execution_context = {
+        "python_version": "3.12.0",
+        "platform": "Windows AMD64",
+        "rule_digests": {"ruff": "0123456789abcdef"},
+    }
     after.tool_versions = {"ruff": "ruff 0.9.0"}
     before_path = tmp_path / "before.json"
     after_path = tmp_path / "after.json"
@@ -172,6 +183,7 @@ def test_compare_reports_execution_conditions_in_cli(tmp_path):
     compared = runner.invoke(app, ["compare", str(before_path), str(after_path)])
     assert compared.exit_code == 0
     assert "Python or platform conditions differ" in compared.output
+    assert "Rule or policy digests differ" in compared.output
     assert "Checker versions differ" in compared.output
 
     machine = runner.invoke(
@@ -180,6 +192,7 @@ def test_compare_reports_execution_conditions_in_cli(tmp_path):
     assert machine.exit_code == 0
     payload = json.loads(machine.output)
     assert payload["environment_changed"] is True
+    assert payload["rules_changed"] is True
     assert payload["tool_versions_changed"] is True
     assert payload["score_delta"] == 0
 
@@ -212,3 +225,159 @@ def test_lockfile_manifests_and_audit_evidence(monkeypatch, tmp_path):
     result = run("pip-audit", tmp_path, None, 5, ["."], ["tests"])
     assert result.evidence["manifest"] in {"poetry.lock", "Pipfile.lock"}
     assert result.findings[0].path == result.evidence["manifest"]
+
+
+@pytest.mark.parametrize(
+    ("name", "version", "expected"),
+    [
+        ("demo", "1.2.3", "demo==1.2.3"),
+        ("demo", "v1.2.3", "demo==1.2.3"),
+        ("demo", ' "==2.0" ', "demo==2.0"),
+        ("demo", "~=1.4", "demo==1.4"),
+        ("demo", ">=1.0", "demo==1.0"),
+        ("demo", "git+https://example.invalid/demo.git", None),
+        ("demo", "file:.", None),
+        ("demo", "-e .", None),
+        ("demo", "1.*", None),
+        ("demo", ">=1,<2", None),
+        ("demo", "1.2\n3", None),
+        ("demo\rx", "1.2.3", None),
+        ("demo", "", None),
+    ],
+)
+def test_requirement_line_formats(name, version, expected):
+    assert _requirement_line(name, version) == expected
+
+
+def test_uv_lock_and_requirements_txt_manifests(tmp_path):
+    (tmp_path / "uv.lock").write_text(
+        'version = 1\n[[package]]\nname = "demo"\nversion = "1.2.3"\n'
+        '[[package]]\nname = "other"\nversion = "2.0"\n'
+        '[[package]]\nname = "editable-pkg"\nversion = "0.1.0"\n'
+        'source = { editable = "." }\n',
+        encoding="utf-8",
+    )
+    manifest = _audit_manifest(tmp_path)
+    assert manifest is not None
+    assert manifest[1] == "uv.lock"
+    assert manifest[0].read_text(encoding="utf-8") == "demo==1.2.3\nother==2.0\n"
+
+    (tmp_path / "uv.lock").unlink()
+    materialized = tmp_path / ".codeproof/audit/requirements.txt"
+    materialized.unlink()
+    (tmp_path / "requirements.txt").write_text("demo==1.2.3\n", encoding="utf-8")
+    direct = _audit_manifest(tmp_path)
+    assert direct == (tmp_path / "requirements.txt", "requirements.txt")
+    assert not materialized.exists()
+
+
+def test_malformed_lockfiles_do_not_create_audit_input(tmp_path):
+    (tmp_path / "Pipfile.lock").write_text('{"default": []}', encoding="utf-8")
+    assert _audit_manifest(tmp_path) is None
+    assert not (tmp_path / ".codeproof/audit/requirements.txt").exists()
+
+    (tmp_path / "Pipfile.lock").write_text(
+        '{"default": {"demo": {"version": "1.2\\n3"}}}', encoding="utf-8"
+    )
+    assert _audit_manifest(tmp_path) is None
+
+    (tmp_path / "uv.lock").write_bytes(b'name = "demo"\nversion = "\xff"\n')
+    assert _audit_manifest(tmp_path) is None
+
+
+def test_audit_command_and_evidence_use_materialized_manifest(monkeypatch, tmp_path):
+    (tmp_path / "poetry.lock").write_text(
+        '[[package]]\nname = "demo"\nversion = "1.2.3"\n', encoding="utf-8"
+    )
+    captured: dict[str, object] = {}
+    monkeypatch.setattr("shutil.which", lambda name: "/bin/pip-audit")
+    payload = json.dumps(
+        {"dependencies": [{"name": "demo", "version": "1", "vulns": [{"id": "CVE-1"}]}]}
+    )
+
+    def fake_run(argv, **kwargs):
+        captured["argv"] = argv
+        captured["cwd"] = kwargs["cwd"]
+        return BoundedRun(payload, "", 1)
+
+    monkeypatch.setattr("codeproof.adapters.run_bounded", fake_run)
+    result = run("pip-audit", tmp_path, None, 5, ["."], ["tests"])
+    assert captured["cwd"] == tmp_path
+    argv = captured["argv"]
+    assert argv[:3] == ["pip-audit", "-r", ".codeproof\\audit\\requirements.txt"] or (
+        Path(argv[2]).as_posix() == ".codeproof/audit/requirements.txt"
+    )
+    assert argv[3:] == ["--format", "json", "--progress-spinner", "off"]
+    assert result.evidence["manifest"] == "poetry.lock"
+    assert result.findings[0].path == "poetry.lock"
+
+
+def test_annotate_verifies_line_and_rejects_unsafe_paths(tmp_path):
+    report = sample_report(tmp_path, message="bad")
+    path = tmp_path / "report.json"
+    (tmp_path / "app.py").write_text("one\ntwo\n", encoding="utf-8")
+    path.write_text(report.model_dump_json(), encoding="utf-8")
+
+    annotated = runner.invoke(app, ["annotate", str(path)])
+    assert annotated.exit_code == 0
+    assert "::error file=app.py::bad" in annotated.output
+    assert "line=" not in annotated.output
+
+    for hostile in (str(tmp_path.parent / "secret.py"), "pkg\\..\\secret.py"):
+        report.results[0].findings[0].path = hostile
+        report.results[0].findings[0].line = 1
+        path.write_text(report.model_dump_json(), encoding="utf-8")
+        annotated = runner.invoke(app, ["annotate", str(path)])
+        assert annotated.exit_code == 0
+        assert "file=" not in annotated.output
+        assert "secret.py" not in annotated.output
+        assert "::error::bad" in annotated.output
+
+    link = tmp_path / "link.py"
+    try:
+        link.symlink_to(tmp_path.parent / "secret.py")
+    except OSError:
+        pass
+    else:
+        report.results[0].findings[0].path = "link.py"
+        path.write_text(report.model_dump_json(), encoding="utf-8")
+        annotated = runner.invoke(app, ["annotate", str(path)])
+        assert annotated.exit_code == 0
+        assert "file=" not in annotated.output
+        assert "::error::bad" in annotated.output
+
+
+def test_annotate_limit_and_levels(tmp_path):
+    report = sample_report(tmp_path, message="bad")
+    report.results[0].findings.extend(
+        [
+            Finding(level="warning", message="warn"),
+            Finding(level="info", message="note", path="missing.py", line=1),
+        ]
+    )
+    path = tmp_path / "report.json"
+    (tmp_path / "app.py").write_text("one\ntwo\nthree\n", encoding="utf-8")
+    path.write_text(report.model_dump_json(), encoding="utf-8")
+
+    annotated = runner.invoke(app, ["annotate", str(path), "--limit", "1"])
+    assert annotated.exit_code == 0
+    lines = [line for line in annotated.output.splitlines() if line.startswith("::")]
+    assert lines == ["::error file=app.py,line=3::bad"]
+
+    missing_source = runner.invoke(app, ["annotate", str(path), "--limit", "3"])
+    missing_lines = [
+        line for line in missing_source.output.splitlines() if line.startswith("::")
+    ]
+    assert missing_lines[-1] == "::warning file=missing.py::note"
+
+    empty = runner.invoke(app, ["annotate", str(path), "--limit", "0"])
+    assert empty.exit_code == 0
+    assert not [line for line in empty.output.splitlines() if line.startswith("::")]
+
+    summary = tmp_path / "summary.md"
+    limited = runner.invoke(
+        app, ["annotate", str(path), "--limit", "1", "--summary", str(summary)]
+    )
+    assert limited.exit_code == 0
+    assert "Annotations: 1" in summary.read_text(encoding="utf-8")
+    assert runner.invoke(app, ["annotate", str(path), "--limit", "501"]).exit_code == 2

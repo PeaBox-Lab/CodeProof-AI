@@ -15,7 +15,12 @@ import shlex
 import sys
 from typing import Any
 
-from .config import SEVERITY_RANK, TOOL_INFO, normalize_severity
+from .config import (
+    SEVERITY_RANK,
+    TOOL_INFO,
+    normalize_severity,
+    semgrep_uses_network,
+)
 from .models import CheckResult, Finding, ScanReport, Status
 
 SCHEMA_VERSION = "1.0"
@@ -71,12 +76,17 @@ def _spec(command: str, *, tool: str | None = None) -> dict[str, Any]:
         or "mypy" in argv
         or "imports" in argv
     )
-    network = (
-        install
-        or tool in NETWORK_TOOLS
-        or ("--config" in argv and "auto" in argv)
-        or "pip-audit" in argv
-    )
+    if tool == "semgrep":
+        index = argv.index("--config") if "--config" in argv else -1
+        config = argv[index + 1] if index >= 0 and index + 1 < len(argv) else "auto"
+        network = install or semgrep_uses_network(config)
+    else:
+        network = (
+            install
+            or tool in NETWORK_TOOLS
+            or ("--config" in argv and "auto" in argv)
+            or "pip-audit" in argv
+        )
     return {
         "command": command,
         "argv": argv,
@@ -120,6 +130,11 @@ def _command_spec(
         "coverage": "codeproof scan . --checks coverage",
         "pip-audit": "codeproof scan . --checks pip-audit",
     }
+    if result.name == "semgrep" and "--config" in result.command:
+        index = result.command.index("--config")
+        if index + 1 < len(result.command):
+            config = _arg(result.command[index + 1])
+            commands["semgrep"] = f"semgrep scan --config {config} {path}"
     text = commands.get(result.name, f"codeproof scan . --checks {result.name}")
     return _spec(text, tool=result.name)
 

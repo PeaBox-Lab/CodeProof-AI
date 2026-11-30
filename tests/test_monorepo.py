@@ -190,7 +190,10 @@ def test_capabilities_detect_execution_and_network_opt_ins(tmp_path):
     config.checks["semgrep"] = CheckConfig(enabled=True, config="rules.yml")
     (tmp_path / "rules.yml").write_text("rules: []\n", encoding="utf-8")
     _, _, network = capabilities(config, tmp_path)
-    # The built-in Semgrep adapter declares network use even with local rules.
+    assert network is False
+
+    config.checks["semgrep"] = CheckConfig(enabled=True, config="p/python")
+    _, _, network = capabilities(config, tmp_path)
     assert network is True
 
     config.checks["semgrep"] = CheckConfig(enabled=False)
@@ -198,6 +201,22 @@ def test_capabilities_detect_execution_and_network_opt_ins(tmp_path):
     _, execution, network = capabilities(config, tmp_path)
     assert execution is True  # pytest is still enabled
     assert network is False
+
+
+def test_project_overview_checks_local_rules_in_each_project_root(tmp_path):
+    root = tmp_path / "repo"
+    project = root / "app"
+    project.mkdir(parents=True)
+    (root / ".codeproof-workspace.yml").write_text(
+        "projects:\n  - name: app\n    path: app\n", encoding="utf-8"
+    )
+    (project / "rules.yml").write_text("rules: []\n", encoding="utf-8")
+    (project / ".codeproof.yml").write_text(
+        "checks:\n  semgrep: {config: rules.yml}\n", encoding="utf-8"
+    )
+
+    overview = project_overview(root)
+    assert overview["projects"][0]["network"] is False
 
 
 def test_manifest_bounds_reject_oversized_fields(tmp_path):

@@ -1,7 +1,8 @@
 """Validated scan policies, with partial files layered over safe defaults."""
 
+import os
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 import yaml
@@ -71,6 +72,97 @@ def normalize_severity(value: str | None) -> str:
     """Map a tool-specific severity label to the canonical vocabulary."""
     key = str(value or "").strip().lower()
     return SEVERITY_ALIASES.get(key, "warning")
+
+
+SEMGREP_REMOTE_PREFIXES = (
+    "p/",
+    "registry:",
+    "http://",
+    "https://",
+    "git://",
+    "ssh://",
+    "git@",
+)
+_MAX_SEMGREP_CONFIG_CHARS = 500
+_MAX_SEMGREP_RULE_FILES = 200
+_MAX_SEMGREP_RULE_BYTES = 1_048_576
+
+
+def semgrep_uses_network(config: str | None) -> bool:
+    """Return whether a Semgrep config is remote (including the auto default)."""
+    value = (config or "").strip()
+    if not value or value == "auto":
+        return True
+    lowered = value.lower()
+    return lowered.startswith(SEMGREP_REMOTE_PREFIXES) or "://" in value or "," in value
+
+
+def semgrep_local_config(root: Path, config: str | None) -> Path | None:
+    """Resolve a contained local rule file/directory, or return None.
+
+    Remote references and invalid local paths are deliberately not resolved
+    here. Local candidates stay inside ``root``, never traverse symlinks and
+    are bounded before they are passed to Semgrep or hashed for provenance.
+    """
+    if semgrep_uses_network(config) or config is None:
+        return None
+    value = config.strip()
+    if (
+        not value
+        or len(value) > _MAX_SEMGREP_CONFIG_CHARS
+        or any(char in value for char in ("\0", "\r", "\n"))
+    ):
+        return None
+    normalized = value.replace("\\", "/")
+    candidate = PurePosixPath(normalized)
+    if (
+        candidate.is_absolute()
+        or normalized.startswith("~")
+        or normalized.startswith("//")
+        or re.match(r"^[A-Za-z]:", normalized)
+        or ".." in candidate.parts
+    ):
+        return None
+
+    base = root.resolve()
+    target = base.joinpath(*candidate.parts)
+    cursor = base
+    for part in candidate.parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            return None
+    try:
+        resolved = target.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if resolved != base and base not in resolved.parents:
+        return None
+
+    count = 0
+    total = 0
+    if resolved.is_file():
+        paths = [resolved]
+    elif resolved.is_dir():
+        paths = []
+        for current, directories, files in os.walk(resolved, followlinks=False):
+            here = Path(current)
+            directories[:] = [
+                name for name in directories if not (here / name).is_symlink()
+            ]
+            paths.extend(here / name for name in files)
+    else:
+        return None
+    for path in paths:
+        if path.is_symlink() or not path.is_file():
+            return None
+        try:
+            total += path.stat().st_size
+        except OSError:
+            return None
+        count += 1
+        if count > _MAX_SEMGREP_RULE_FILES or total > _MAX_SEMGREP_RULE_BYTES:
+            return None
+    return resolved
 
 
 class CheckConfig(BaseModel):
