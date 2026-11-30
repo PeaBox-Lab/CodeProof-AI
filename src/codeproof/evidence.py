@@ -302,10 +302,36 @@ def parse(data: str | bytes | dict[str, Any]) -> EvidenceBundle:
     return bundle
 
 
+def is_valid_name(value: object) -> bool:
+    """Return whether a value is a safe bundle filename label."""
+    return isinstance(value, str) and bool(_LABEL.fullmatch(value))
+
+
+def parse_artifact_spec(value: object) -> tuple[str, str]:
+    """Parse a bounded ``ROLE:PATH`` artifact label from CLI or workspace input."""
+    if not isinstance(value, str):
+        raise ValueError("artifact must be a string")
+    text = value.strip()
+    if not text or len(text) > 300 or any(ord(char) < 32 for char in text):
+        raise ValueError("artifact must be a short printable ROLE:PATH label")
+    if ":" in text:
+        role, path = text.split(":", 1)
+        if not role or not path:
+            raise ValueError("expected ROLE:PATH")
+    else:
+        role, path = "evidence", text
+    if not _ROLE.fullmatch(role):
+        raise ValueError("role must be 1-32 lowercase letters, digits or '-'")
+    if not path or ":" in path:
+        raise ValueError("path must be relative to the repository root")
+    return role, path
+
+
 def read(path: Path) -> EvidenceBundle:
     """Read a bounded evidence bundle from disk and verify its checksums."""
     try:
-        raw = path.read_bytes()
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_BUNDLE_BYTES + 1)
     except OSError as exc:
         raise ValueError(f"Cannot read evidence bundle {path}: {exc}") from exc
     if len(raw) > MAX_BUNDLE_BYTES:

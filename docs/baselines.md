@@ -46,12 +46,23 @@ The comparison also reports:
 - `score_delta` and whether check sets, weights or thresholds changed.
 - Whether `source_revision` changed, so interpretation can account for a new
   commit.
+- Whether `environment_changed`, `rules_changed` or `tool_versions_changed`,
+  derived from each report's `execution_context` and recorded checker versions.
+  These are warnings, not score adjustments; older reports with no recorded
+  context compare as unknown conditions.
 - The `identity_method` used, so machine consumers do not have to guess.
 
 Identity is a heuristic, not a semantic proof. An edited message can still
 produce a new/resolved pair; a genuinely new finding can be hidden if it is
 identical to an existing one. Treat the groups as a review summary and keep the
 full JSON evidence available.
+
+Each new report also carries a bounded `execution_context`: Python version,
+platform and short SHA-256 digests of the effective policy and, when configured,
+the Semgrep rule source. The raw rule file content, absolute paths and secrets
+are never stored. A local Semgrep rule file is hashed only when it resolves
+inside the scanned repository; remote or invalid configs are represented by a
+digest of the config string, so a change still produces a comparison notice.
 
 ## Export history
 

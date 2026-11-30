@@ -1,4 +1,4 @@
-# Compatibility and stability contract (v1.6.0)
+# Compatibility and stability contract (v1.6.0 + working-tree candidates)
 
 CodeProof keeps the local CLI, GUI, GitHub Action and report schema on one engine. A
 passing report is evidence that the configured checks passed; it is not proof that
@@ -49,7 +49,10 @@ python scripts/check_packaging.py
 - Reports remain schema **1.1**. Schema 1.0 reports are migrated in memory by
   `export`, `compare`, `annotate` and the GUI; unsupported future versions fail
   with a readable error. Migration adds fields only and never recomputes a score
-  or policy result.
+  or policy result. `execution_context` (Python version, platform and bounded
+  SHA-256 rule/policy digests) is additive; comparison notices
+  (`environment_changed`, `rules_changed`, `tool_versions_changed`) are additive
+  JSON keys and do not alter scores, gates or exit codes.
 - Action plans are schema **1.0** and are derived from a saved report; `next`
   is an inspection command with exit **0** on success and **2** on bad input.
   New priority values or fields are additive; existing priority names and field
@@ -66,11 +69,23 @@ python scripts/check_packaging.py
   still binds to the startup repository and needs no new options. The UI can switch
   to a local folder only when it resolves inside the startup folder, user home or
   an explicitly allowed root, and it can clone only validated HTTPS GitHub
-  repository/branch URLs. `POST /api/repository/local` and
-  `POST /api/repository/github` require the scan token and Origin check; the latter
-  also requires explicit `allow_network: true`, uses no shell or credential prompt,
-  and caps git output/time. Each root keeps a separate history database. Exit codes
-  remain **0/1/2** as below.
+  repository/branch URLs. `POST /api/repository/local`, `/api/repository/github`,
+  `/api/repository/browse` and `/api/repository/preview` require the scan token and
+  Origin check; cloning also requires explicit `allow_network: true`, uses no shell
+  or credential prompt, and caps git output/time. Browsing is bounded to 200
+  subfolders and preview counts at most 5,000 Python files. Each root keeps a
+  separate history database. Exit codes remain **0/1/2** as below.
+- `serve` and `desktop` also accept `--retention N` (1–500, default 50). The limit
+  is additive metadata in `/api/workspace` and can be changed at runtime with
+  `POST /api/retention`, which requires the same token and Origin check, accepts a
+  strict bounded integer, and prunes older runs immediately. Default behavior is
+  unchanged for callers that omit the option. Exit codes remain **0/1/2**.
+- The workspace adds read-only `GET /api/bundles`, `GET /api/bundles/<name>` and
+  `GET /api/bundles/<name>/download`, plus token/Origin-gated `POST /api/bundles`
+  and `POST /api/bundles/verify`. Names, descriptions, artifact specs, list
+  length and bundle size are bounded, and changed bundles are reported as
+  unverified instead of failing the workspace. CLI bundle contracts and process
+  exit codes are unchanged.
 - `POST /api/command` accepts only a run id plus action/command indices, requires
   the scan token and Origin checks, recomputes the command from the saved plan,
   enforces an executable allowlist, and caps execution at 60 seconds and 20 KB
@@ -89,6 +104,25 @@ python scripts/check_packaging.py
   selected project to pass; the weighted score cannot offset a failed project.
   `projects` is read-only, and `aggregate` exits **0** pass, **1** fail, **2**
   invalid input. See [`monorepos.md`](monorepos.md).
+- The workspace exposes read-only `GET /api/projects` and `GET /api/aggregate`,
+  token/Origin-gated `POST /api/aggregate`, and attachment downloads from
+  `GET /api/aggregate/download`. GUI selection is capped at 50 projects and eight
+  workers, rejects unknown or duplicate names, and requires explicit
+  execution/network consent when any selected project's effective policy needs
+  it. Only one scan, aggregate, repository change or local command runs at a
+  time; conflicting submissions receive HTTP 409. The GUI reuses the CLI engine,
+  so scores, gates, limitations and exit-code semantics are unchanged.
+- `doctor --json` writes a raw JSON array on stdout, one object per built-in tool,
+  with keys `tool`, `purpose`, `available`, `path` and `install`. `path` is `null`
+  for built-in checks and unavailable executables; `install` is `null` when the
+  tool is available and otherwise the exact `pip install 'codeproof-ai[EXTRA]'`
+  command. Output bypasses Rich so long paths are not wrapped and bracketed
+  extras stay literal. Plain `doctor` and all exit codes are unchanged.
+- The Web/Desktop assets have a formal static accessibility audit in CI
+  (`scripts/check_a11y.py`). It checks dialog names, labels, live regions,
+  heading order, focus return, keyboard shortcuts, scroll regions, motion and
+  contrast hooks, and computed palette contrast. It is read-only and adds no
+  runtime behavior or report field.
 - Evidence bundles are schema **1.0**, JSON-only and bounded to 5 MB. A bundle
   carries a schema 1.1 report plus optional embedded artifacts, each with its
   own SHA-256. Checksums are **not signatures**. `bundle verify` exits **0** on
@@ -114,6 +148,10 @@ python scripts/check_packaging.py
   renderers escape it. Reviewers see what the tool actually emitted.
 - A bundle of fixed-output fixtures covers Ruff, mypy, pytest, Bandit, Semgrep and
   pip-audit shapes; real executable tests run when the pinned tools are available.
+- pytest runs use `--tb=line`, so failed-test evidence includes a bounded `nodeid`,
+  path, resolved line and reason; mypy diagnostics retain a bounded column, rule
+  code and raw severity. `Finding` fields, scores, gates and exit codes are
+  unchanged. Added evidence keys are capped at 200 entries with bounded text.
 
 ## Packaged artifacts
 
@@ -121,8 +159,8 @@ python scripts/check_packaging.py
 
 - `codeproof/report_template.html` and the `web/` assets for the offline viewer;
 - `codeproof/advice.py`, `codeproof/desktop.py`, `codeproof/evidence.py`, `codeproof/insights.py`, `codeproof/monorepo.py`, `codeproof/policy_packs.py`, `codeproof/templates.py`, `codeproof/extensions.py` and `codeproof/i18n.py`;
-- matching package/metadata versions and the `codeproof` console-script entry
-  point.
+- matching package/metadata versions, Apache-2.0 SPDX metadata with `LICENSE` and
+  `NOTICE`, and the `codeproof` console-script entry point.
 
 ## Limits
 

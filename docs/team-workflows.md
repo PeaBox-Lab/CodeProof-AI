@@ -88,6 +88,8 @@ It includes:
 - the full report data under `<script type="application/json">`;
 - a "Download JSON" action for the embedded report;
 - an optional baseline comparison with new, resolved and moved findings;
+- comparison notices when Python/platform conditions, rule digests or checker
+  versions differ, so equal scores are not presented as equivalent runs;
 - a "Copy comparison" action for a quick summary.
 
 Tool output is escaped in both the rendered cards and the embedded payload, so
@@ -104,10 +106,15 @@ python scripts/check_viewer.py
 files, then recomputes the comparison using the same engine as `codeproof
 compare`. It exits `0` when everything agrees, `1` on a mismatch and `2` on
 invalid input. CI runs `scripts/check_viewer.py`, which also asserts that the
-artifact has no external asset references and that tampering is detected.
+artifact has no external asset references and that tampering is detected. Both
+checks include the `environment_changed`, `rules_changed` and
+`tool_versions_changed` notices, so a viewer that hides changed execution
+conditions is rejected.
 
 This is an equivalence check for the *comparison payload*, not a claim that the
-report proves correctness. Pass or fail still depends on the configured checks.
+report proves correctness or that two runs are interchangeable. Pass or fail
+still depends on the configured checks. Digests are integrity evidence only:
+they are not signatures and do not prove who supplied a policy or rule file.
 
 ## Exit codes
 

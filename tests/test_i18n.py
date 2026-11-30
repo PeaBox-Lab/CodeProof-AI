@@ -51,13 +51,45 @@ def test_static_ui_uses_valid_translation_keys():
         'id="contrast-toggle"',
         'id="shortcuts-dialog"',
         'id="repo-dialog"',
+        'id="folder-dialog"',
+        'id="repo-preview"',
+        'id="repo-browse"',
+        'id="bundle-panel"',
+        'id="bundle-run"',
+        'id="bundle-create-btn"',
+        'id="bundle-list"',
+        'id="projects-refresh"',
+        'id="project-list"',
+        'id="aggregate-execution"',
+        'id="aggregate-network"',
+        'id="aggregate-run"',
+        'id="aggregate-result"',
         'aria-live="polite"',
         'class="skip"',
     ):
         assert token in html
-    for token in ("Intl.DateTimeFormat", "function applyI18n", "aria-busy"):
+    assert 'hidden data-i18n="repo.browse"' not in html
+    for token in (
+        "Intl.DateTimeFormat",
+        "function applyI18n",
+        "function openFolderBrowser",
+        "function showPreview",
+        "async function loadBundles",
+        "bundle.inspect",
+        "async function loadProjects",
+        "async function loadAggregate",
+        "data-project=",
+        "aria.aggregateDetails",
+        "aria-busy",
+    ):
         assert token in js
-    for token in ("prefers-reduced-motion", "prefers-contrast", "data-contrast='high'"):
+    for token in (
+        "prefers-reduced-motion",
+        "prefers-contrast",
+        "data-contrast='high'",
+        ".project-list",
+        ".aggregate-controls",
+    ):
         assert token in css
 
 

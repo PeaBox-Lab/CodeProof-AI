@@ -13,6 +13,7 @@ import os
 import re
 from datetime import datetime, timezone
 from html import escape
+from itertools import islice
 from pathlib import Path
 from typing import Any, Literal
 
@@ -22,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from . import __version__
 from .config import load
 from .core import grade, scan
+from .extensions import registry
 from .files import EXCLUDED
 from .models import WorkspaceProjectReport, WorkspaceReport
 
@@ -46,7 +48,7 @@ class ProjectSpec(BaseModel):
     name: str
     path: str
     policy: str | None = None
-    weight: float = Field(default=1, ge=0, allow_inf_nan=False)
+    weight: float = Field(default=1, ge=0, le=1_000_000, allow_inf_nan=False)
     enabled: bool = True
 
     @field_validator("name")
@@ -65,6 +67,8 @@ class ProjectSpec(BaseModel):
             raise ValueError("must be a relative repository path")
         if any(part in {"..", "~"} for part in parts):
             raise ValueError("must stay inside the repository")
+        if len(text) > 500:
+            raise ValueError("must be at most 500 characters")
         return "/".join(parts) or "."
 
     @field_validator("policy")
@@ -78,6 +82,8 @@ class ProjectSpec(BaseModel):
             raise ValueError("policy must be a relative repository path")
         if any(part in {"..", "~"} for part in parts):
             raise ValueError("policy must stay inside the repository")
+        if len(text) > 500:
+            raise ValueError("policy must be at most 500 characters")
         return "/".join(parts)
 
 
@@ -228,6 +234,53 @@ def _label(root: Path, source: Path | None) -> str:
         return source.name
 
 
+def capabilities(cfg, root: Path) -> tuple[list[str], bool, bool]:
+    """Report enabled checks and the consent a project scan would require."""
+    enabled = [name for name, check in cfg.checks.items() if check.enabled]
+    execution = bool(set(enabled) & {"pytest", "imports", "pip-audit", "mypy"})
+    semgrep_config = (
+        cfg.checks["semgrep"].config or "auto" if "semgrep" in cfg.checks else "auto"
+    )
+    network = "pip-audit" in enabled or (
+        "semgrep" in enabled
+        and (semgrep_config == "auto" or not (root / semgrep_config).exists())
+    )
+    for name in enabled:
+        adapter = registry.get(name)
+        if adapter is None:
+            continue
+        execution = execution or adapter.executes_code
+        network = network or adapter.network
+    return enabled, execution, network
+
+
+def project_overview(root: Path, explicit: Path | None = None) -> dict[str, Any]:
+    """Describe discovered or manifest projects without executing repository code."""
+    spec, entries = projects_for(root, explicit)
+    records: list[dict[str, Any]] = []
+    for entry in entries:
+        project = _safe_path(root, entry["path"], directory=True)
+        source = _policy_source(root, project, entry.get("policy"))
+        _, execution, network = capabilities(load(project, source), root)
+        records.append(
+            {
+                "name": entry["name"],
+                "path": entry["path"],
+                "weight": float(entry.get("weight", 1)),
+                "policy_source": _label(root, source),
+                "execution": execution,
+                "network": network,
+            }
+        )
+    return {
+        "source": "manifest" if spec is not None else "discovered",
+        "manifest": MANIFEST if spec is not None else None,
+        "fail_under": float(spec.fail_under) if spec and spec.fail_under else None,
+        "projects": records,
+        "max_projects": MAX_PROJECTS,
+    }
+
+
 def aggregate(
     root: Path,
     explicit: Path | None = None,
@@ -326,6 +379,41 @@ def aggregate(
         limitations=limitations[:60],
         policy=policy_data,
     )
+
+
+def _short(value: object, limit: int = 200) -> str:
+    return str(value or "")[:limit]
+
+
+def summary(report: WorkspaceReport) -> dict[str, Any]:
+    """Return a bounded UI payload for an aggregate report."""
+    return {
+        "generated_at": _short(report.generated_at, 40),
+        "score": report.score,
+        "grade": _short(report.grade, 10),
+        "fail_under": report.fail_under,
+        "policy_passed": report.policy_passed,
+        "source_revision": _short(report.source_revision, 64),
+        "counts": {
+            key: value
+            for key, value in islice(report.counts.items(), 12)
+            if isinstance(value, (int, float, bool))
+        },
+        "projects": [
+            {
+                "name": _short(item.name, 64),
+                "path": _short(item.path, 500),
+                "policy_source": _short(item.policy_source, 200),
+                "weight": item.weight,
+                "score": item.report.score,
+                "grade": _short(item.report.grade, 10),
+                "policy_passed": item.report.policy_passed,
+                "findings": sum(len(result.findings) for result in item.report.results),
+            }
+            for item in islice(report.projects, MAX_PROJECTS)
+        ],
+        "limitations": [_short(text, 300) for text in islice(report.limitations, 20)],
+    }
 
 
 def _cell(value: Any) -> str:

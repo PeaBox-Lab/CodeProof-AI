@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .advice import full_command
 from .config import load
-from .workspace import Workspace, make_server, select_command
+from .workspace import DEFAULT_RETENTION, Workspace, make_server, select_command
 
 
 def applescript_quote(value: str) -> str:
@@ -126,6 +126,7 @@ def launch(
     allowed_roots: list[Path] | tuple[Path, ...] | None = None,
     clone_root: Path | None = None,
     title: str = "CodeProof",
+    retention: int = DEFAULT_RETENTION,
 ) -> None:
     """Serve the local workspace and open it in a native window."""
     try:
@@ -139,7 +140,12 @@ def launch(
 
     directory = root.resolve()
     load(directory)
-    workspace = Workspace(directory, allowed_roots=allowed_roots, clone_root=clone_root)
+    workspace = Workspace(
+        directory,
+        retention=retention,
+        allowed_roots=allowed_roots,
+        clone_root=clone_root,
+    )
     workspace.desktop = True
     server = make_server(workspace, host=host, port=port, allowed_host=allowed_host)
     thread = threading.Thread(target=server.serve_forever, daemon=True)

@@ -1,7 +1,8 @@
+import re
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class Status(str, Enum):
@@ -10,6 +11,42 @@ class Status(str, Enum):
     unavailable = "unavailable"
     error = "error"
     skipped = "skipped"
+
+
+_MAX_CONTEXT_TEXT = 120
+_MAX_RULE_DIGESTS = 20
+_RULE_NAME = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
+_HEX_DIGEST = re.compile(r"^[0-9a-f]{7,64}$")
+
+
+def normalize_execution_context(value: object) -> dict[str, Any]:
+    """Keep only bounded, non-sensitive execution facts from report input."""
+    if not isinstance(value, dict):
+        return {}
+    clean: dict[str, Any] = {}
+    for key in ("python_version", "platform"):
+        raw = value.get(key)
+        if raw is None:
+            continue
+        text = str(raw).strip()[:_MAX_CONTEXT_TEXT]
+        if text:
+            clean[key] = text
+    rules = value.get("rule_digests")
+    if isinstance(rules, dict):
+        digests: dict[str, str] = {}
+        for name, digest in sorted(rules.items(), key=lambda item: str(item[0])):
+            tool = str(name).strip()[:40]
+            if not _RULE_NAME.fullmatch(tool):
+                continue
+            value_text = str(digest).strip().lower()[:64]
+            if not _HEX_DIGEST.fullmatch(value_text):
+                continue
+            digests[tool] = value_text
+            if len(digests) >= _MAX_RULE_DIGESTS:
+                break
+        if digests:
+            clean["rule_digests"] = digests
+    return clean
 
 
 class Finding(BaseModel):
@@ -70,11 +107,17 @@ class ScanReport(BaseModel):
     limitations: list[str] = Field(default_factory=list)
     source_revision: str | None = None
     tool_versions: dict[str, str] = Field(default_factory=dict)
+    execution_context: dict[str, Any] = Field(default_factory=dict)
     policy: dict[str, Any] | None = None
     policy_pack: dict[str, Any] | None = None
     severity_gate: str = "off"
     severity_blocked: bool = False
     blocking_findings: list[str] = Field(default_factory=list)
+
+    @field_validator("execution_context", mode="before")
+    @classmethod
+    def clean_execution_context(cls, value: object) -> dict[str, Any]:
+        return normalize_execution_context(value)
 
 
 class WorkspaceProjectReport(BaseModel):

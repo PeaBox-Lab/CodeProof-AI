@@ -121,12 +121,55 @@ Current release: **1.6.0 — Switchable local workspace** (validated local folde
 - 157 passing tests; Ruff, mypy, `node --check`, viewer/i18n/packaging checks and YAML parsing pass.
 
 ### v1.6.0 — Switchable local workspace — **delivered**
-- The sidebar repository control opens a localized dialog for a validated local folder or a public HTTPS GitHub repository/branch URL. Desktop mode adds a native folder picker.
+- The sidebar repository control opens a localized dialog for a validated local folder or a public HTTPS GitHub repository/branch URL. Desktop mode also offers a native folder picker.
 - Local paths are strictly resolved and constrained to the startup folder, user home or repeatable `--repo-root` values; `--clones-dir` moves GitHub clones. Each root has its own policy and history.
 - GitHub cloning uses a parsed argv (no shell), explicit network consent, no credential prompt, a 180-second timeout and 8 KB output cap. After cloning, the scan dialog opens for the new repository.
 - Both new endpoints require the workspace token and matching Origin; repository changes are serialized against scans and local commands. Web and desktop expose identical controls and features.
+- **Browse** now works in both modes through a bounded, token-protected folder listing confined to allowed roots; Desktop also offers the native system picker. A live metadata panel reads git branch/commit, policy facts and bounded file counts from a local candidate before switching, while GitHub links get a parse-only preview before any network use. Unclear clone failures now name "not found or private" instead of surfacing raw git text.
 - Updated en/es/fr catalogs, accessibility hooks, launcher/CLI docs, compatibility contract and tests; CLI/GitHub Action/exit-code contracts are unchanged.
-- 175 passing tests; Ruff, mypy, `node --check`, viewer/i18n/packaging checks and YAML parsing pass.
+- 180 passing tests; Ruff, mypy, `node --check`, viewer/i18n/packaging checks and YAML parsing pass.
+
+### v1.7.0 candidate — Execution-condition provenance — **delivered in working tree**
+- Reports add a bounded `execution_context`: Python version, platform and short SHA-256 digests of the effective policy and, when configured, the Semgrep rule source. Local rule files are hashed only inside the scanned root; remote or invalid configs produce a config-string digest. Raw rules, absolute paths and secrets are not stored.
+- `compare` adds `environment_changed`, `rules_changed` and `tool_versions_changed` notices. Timestamp-only differences do not trigger them, and scores, gates and exit codes are unchanged. Schema 1.0/1.1 migration stays additive.
+- Notices are surfaced in CLI text and `--json`, the workspace `/api/compare` payload, the Web/Desktop comparison panel with en/es/fr catalogs, Markdown/HTML exports and `verify-viewer`/CI viewer checks.
+- 185 passing tests; Ruff, mypy, `node --check`, viewer/i18n/packaging checks and YAML parsing pass. The package version remains 1.6.0; no release, tag or commit was created for this candidate.
+
+### v1.8 candidate — Configurable history retention — **delivered in working tree**
+- `serve` and `desktop` accept `--retention N` (1–500, default 50); both modes share the same setting and prune older runs immediately when it is lowered.
+- The workspace metadata exposes the active limit and maximum; a token/Origin-gated `POST /api/retention` accepts a strict bounded integer and reports how many runs were removed. Browser report caching follows the active limit.
+- The Quality policy panel offers a labeled number input with a localized hint and polite status in en/es/fr; invalid values are rejected without changing history. Scores, gates, exit codes and the 50-run default are unchanged.
+- 188 passing tests; Ruff, mypy, `node --check`, viewer/i18n/packaging checks and YAML parsing pass. The package version remains 1.6.0; no release, tag or commit was created for this candidate.
+
+### v1.9 candidate — Richer tool evidence & Apache-2.0 — **delivered in working tree**
+- pytest runs with `--tb=line`; findings keep the same fields while additive JSON evidence records bounded failed-test node identity, resolved line and reason. ERROR lines are recorded in evidence without changing finding counts or gates.
+- mypy diagnostics add bounded column, rule code and raw severity to JSON evidence. All new text and list sizes are capped; `Finding` fields, scores, gates and exit codes remain unchanged.
+- The license is now Apache-2.0 with the canonical `LICENSE`, a `NOTICE` file and a packaging check for SPDX metadata; the plugin license example still recognizes other licenses in scanned repositories.
+- 191 passing tests; Ruff, mypy, `node --check`, viewer/i18n/packaging checks and YAML parsing pass. The package version remains 1.6.0; no release, tag or commit was created for this candidate.
+
+### v1.10 candidate — Evidence bundles in the workspace — **delivered in working tree**
+- The Scan history page in Web and Desktop creates, lists, inspects, verifies and downloads evidence bundles from completed runs through the same engine as `codeproof bundle`; bundle files stay in `.codeproof/bundles/`.
+- Bundle reads are read-only; create and verify require the workspace token, permitted Host and matching Origin. Names, descriptions, artifact specs, list length, bundle size and artifact paths are bounded; changed bundles are listed as unverified rather than crashing the UI.
+- Web/Desktop share one API and one en/es/fr catalog; checksum integrity remains explicitly "not a signature" and process exit codes, scores, gates and report schema are unchanged.
+- 193 passing tests; Ruff, mypy, `node --check`, viewer/i18n/packaging checks and YAML parsing pass. The package version remains 1.6.0; no release, tag or commit was created for this candidate.
+
+### v1.11 candidate — Monorepo projects in the workspace — **delivered in working tree**
+- The Web/Desktop **Projects** page exposes read-only `GET /api/projects` discovery with each project's policy source, weight and execution/network consent flags; discovery reads marker files only.
+- `POST /api/aggregate` runs the same `codeproof aggregate` engine for a bounded selection (50 projects, 1–8 workers), rejecting unknown/duplicate names and requiring explicit consent derived from effective policies. It is token, Host and Origin gated and serialized against scans, repository changes and local commands.
+- Results are bounded and escaped, announced through polite live regions, and downloadable as JSON, Markdown or HTML attachments; the last completed aggregate is restored after restart. Web and Desktop share one page and one API, with en/es/fr catalogs.
+- 203 passing tests; Ruff, mypy, `node --check`, viewer/i18n/accessibility/packaging checks and YAML parsing pass. The package version remains 1.6.0; no release, tag or commit was created for this candidate.
+
+### v1.12 candidate — Formal static accessibility audit — **delivered in working tree**
+- `scripts/check_a11y.py` is a CI-enforced audit of the shipped HTML/CSS/JS: dialog names and close buttons, control labels, one `h1` without skipped levels, live regions, skip link and `<main>` focus target, focus return, shortcut pauses in form fields, focus-visible/contrast/reduced-motion/scroll hooks and escaped dynamic metadata.
+- It computes WCAG contrast ratios for 12 foreground/background token pairs across five palettes and reports no findings in this tree. New monorepo status/result regions, consent labels and aggregate metadata hooks are included.
+- Documentation states the audit's scope honestly: it is a formal automated source audit, not WCAG certification or manual assistive-technology testing. `tests/test_a11y.py` and the localization hook checks cover the contract.
+- 203 passing tests; Ruff, mypy, `node --check`, viewer/i18n/accessibility/packaging checks and YAML parsing pass. The package version remains 1.6.0; no release, tag or commit was created for this candidate.
+
+### v1.13 candidate — Machine-readable doctor — **delivered in working tree**
+- `codeproof doctor --json` now writes raw JSON to stdout instead of passing JSON through Rich. Long executable paths stay on one line, bracketed install extras are no longer stripped as markup, and the output parses with a standard JSON reader.
+- The stable array contract is documented in `README.md` and `docs/compatibility.md`: each row has `tool`, `purpose`, `available`, `path` and `install`. Built-in checks report `path: null`; missing optional tools keep the exact `pip install 'codeproof-ai[checkers]'` or `[audit]` hint.
+- A CLI regression test covers a 200+ character path, both install extras and built-in tool rows. Plain `doctor`, scores, gates, exit codes, report schema and version are unchanged.
+- 204 passing tests; Ruff, mypy, `node --check`, viewer/i18n/accessibility/packaging checks and YAML parsing pass. The package version remains 1.6.0; no release, tag or commit was created for this candidate.
 
 ## Status notes
 

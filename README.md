@@ -45,13 +45,21 @@ server. Pass `--web` or `--desktop` to skip the question; other arguments are
 passed through, for example `./start-linux.sh --web --port 9000` (browser
 auto-open is skipped when custom options are used).
 
-Click the repository name in the left sidebar to **Change repository**. Type a
-local folder path (Desktop mode also has **Browse**), or paste a public HTTPS
-GitHub URL and explicitly allow the network clone. The workspace validates the
-local path, clones GitHub into a local sibling folder, switches to the new root,
-and opens a scan dialog after a clone. Each repository has its own history and
-policy. `codeproof serve .` still works unchanged; repeat `--repo-root PATH` to
-allow extra folders and use `--clones-dir PATH` to move cloned repositories.
+Click the repository name in the left sidebar to **Change repository**. **Browse**
+works in both Web and Desktop: it lists only folders inside the allowed roots, and
+Desktop also offers the native system picker. You can still type an absolute or
+relative path. Pasting a public HTTPS GitHub URL or `/tree/<branch>` link shows a
+parse-only preview (branch, clone URL and local destination) before you explicitly
+allow the network clone. Local folders show immediate metadata: branch and short
+commit from git, policy threshold, required checks, file counts and whether a
+custom `.codeproof.yml` exists. The workspace validates the path, clones GitHub
+into a local sibling folder, switches to the new root, and opens a scan dialog
+after a clone. Each repository has its own history and policy. `codeproof serve .`
+still works unchanged; repeat `--repo-root PATH` to allow extra folders and use
+`--clones-dir PATH` to move cloned repositories. `--retention N` sets how many
+completed runs are kept per repository (1–500, default 50); the same limit can
+be changed later in the **Quality policy** panel, and older runs are pruned
+immediately.
 
 Suggested commands in **What to do next** are now shown in full, including a
 `cd` into the repository root. **Try here** opens a consent dialog and runs one
@@ -74,9 +82,9 @@ you run it. There are no automatic fixes.
 | Adopt a team policy | `codeproof policy --template team` | Commented template with rationale and review prompts |
 | Review an existing policy | `codeproof policy --diff-template team` | Actionable semantic diff, not a silent override |
 | Share evidence offline | `codeproof export report.json --format html` | Single HTML file with embedded data and optional baseline |
-| Explore visually | `codeproof serve .` | Local workspace with presets, next actions, runnable commands, history, findings, comparison |
+| Explore visually | `codeproof serve .` | Local workspace with presets, next actions, runnable commands, history, findings, comparison, evidence bundles and monorepo aggregation |
 | Use a native window | `codeproof desktop .` | Same local workspace and features in a desktop window (optional `.[desktop]` extra) |
-| Work accessibly | `codeproof serve .` | Keyboard shortcuts, screen-reader labels, scrollable sidebar, contrast and locale controls |
+| Work accessibly | `codeproof serve .` | Keyboard shortcuts, screen-reader labels, scrollable sidebar, contrast and locale controls; static audit runs in CI |
 | Add a custom check | `codeproof plugins` | Inspect explicitly installed adapters, then opt in via policy or `--plugin` |
 | CI gate | Use the GitHub Action below | Annotations, job summary, artifacts, optional SARIF upload |
 
@@ -86,6 +94,7 @@ Open **http://127.0.0.1:8765/** after `codeproof serve .`. Browser scans require
 
 ```bash
 codeproof doctor                          # tool readiness + install hints
+codeproof doctor --json                   # stable JSON array of tool readiness
 codeproof desktop .                       # same workspace in a native window
 codeproof serve . --repo-root ~/projects   # allow another local folder from the UI
 codeproof tools                           # built-in checks and behaviors
@@ -123,6 +132,8 @@ codeproof generate-tests . --output tests/generated
 
 Exit codes: **0** policy passed, **1** policy failed (or a viewer mismatch), **2** invalid usage or configuration. `aggregate` uses **0** aggregate pass, **1** aggregate fail and **2** invalid input. Inspection commands such as `next`, `insights`, `projects`, `changed`, `history`, `templates`, `pack verify` and `bundle verify` exit `0` on success and never gate a build. An invalid or tampered policy pack or evidence bundle exits `2`.
 
+`codeproof doctor --json` emits a stable JSON array on stdout with one object per built-in tool: `tool`, `purpose`, `available`, `path` and `install`. `path` is `null` for built-in checks and unavailable executables, while `install` is `null` for available tools or the exact pip extra needed for a missing one.
+
 ## Reports
 
 `codeproof scan . --format all` writes to `.codeproof/reports/`:
@@ -136,7 +147,9 @@ Exit codes: **0** policy passed, **1** policy failed (or a viewer mismatch), **2
 Each report includes:
 
 - weighted score and grade, plus required-check gates;
-- normalized findings with file, line, rule, and raw tool output retained;
+- normalized findings with file, line, rule, and raw tool output retained; pytest
+  failures also carry bounded node identity and resolved line details, and mypy
+  diagnostics retain column, code and raw severity in JSON evidence;
 - provenance: source revision, tool versions, effective policy, and optional policy-pack checksum metadata;
 - limitations, including unavailable checks, severity blockers and reused cached results;
 - a deterministic **What to do next** plan: severity and required gates first, then score impact and setup gaps, each item tied to saved evidence.
@@ -145,9 +158,9 @@ Each report includes:
 
 `codeproof insights report.json --root .` adds step-by-step guidance with citations to the saved tool output. It is opt-in, deterministic and local-only: no model, network call or code execution. A small allowlist produces review-only diff drafts; CodeProof never applies them. See [docs/insights.md](docs/insights.md).
 
-For monorepos, `codeproof projects` discovers project markers and `codeproof aggregate` scans each project with its own policy before writing a workspace report. The aggregate score is a weighted average, but every project policy must pass — a strong package cannot average away a failed one. See [docs/monorepos.md](docs/monorepos.md).
+For monorepos, `codeproof projects` discovers project markers and `codeproof aggregate` scans each project with its own policy before writing a workspace report. The aggregate score is a weighted average, but every project policy must pass — a strong package cannot average away a failed one. The same discovery and aggregation are available from the Web/Desktop **Projects** page with explicit execution/network consent. See [docs/monorepos.md](docs/monorepos.md).
 
-`codeproof bundle create REPORT.json` packages a report with optional review artifacts into one bounded JSON file; `bundle verify` checks its SHA-256 manifest. This is checksum integrity, **not a signature** — see [docs/evidence-bundles.md](docs/evidence-bundles.md).
+`codeproof bundle create REPORT.json` packages a report with optional review artifacts into one bounded JSON file; `bundle verify` checks its SHA-256 manifest. The Web/Desktop history panel offers the same create, inspect, verify and download actions from saved runs. This is checksum integrity, **not a signature** — see [docs/evidence-bundles.md](docs/evidence-bundles.md).
 
 Subprocess output is capped (`max_output_bytes`, default 2 MB per stream) and timeouts terminate the whole child process tree. When output is limited, the report says so rather than silently dropping evidence.
 
@@ -220,4 +233,4 @@ python scripts/check_packaging.py
 
 ## License
 
-MIT
+Apache-2.0. See `LICENSE` for the full terms and `NOTICE` for attribution.

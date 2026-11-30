@@ -37,5 +37,7 @@ jobs:
         run: python scripts/check_viewer.py
       - name: Localization and accessibility
         run: python scripts/check_i18n.py
+      - name: Static accessibility audit
+        run: python scripts/check_a11y.py
       - name: Packaging smoke
         run: python scripts/check_packaging.py

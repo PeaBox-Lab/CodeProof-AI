@@ -10,7 +10,7 @@ import pytest
 from packaging.version import Version
 from typer.testing import CliRunner
 
-from codeproof.adapters import parse_findings, run
+from codeproof.adapters import parse_findings, parse_findings_with_evidence, run
 from codeproof.cli import app
 from codeproof.config import CheckConfig, Config, load, migrate_policy
 from codeproof.core import scan
@@ -98,6 +98,8 @@ def test_pytest_integration_keeps_real_counts(tmp_path):
     assert result.evidence["tests_passed"] >= 1
     assert result.evidence["tests_failed"] >= 1
     assert result.findings
+    assert result.evidence["pytest_failed_tests"]
+    assert any(item["line"] for item in result.evidence["pytest_failed_tests"])
 
 
 @pytest.mark.skipif(shutil.which("bandit") is None, reason="bandit is not installed")
@@ -198,6 +200,102 @@ def test_checker_version_output_fixtures_normalize(name, _version, payload):
     findings = parse_findings(name, output)
     assert findings
     assert all(isinstance(item.message, str) for item in findings)
+
+
+def test_pytest_normalization_records_node_identity_and_line():
+    output = "\n".join(
+        [
+            "test_compat_fixture.py:5: AssertionError",
+            "FAILED test_compat_fixture.py::test_b - AssertionError",
+            "ERROR test_compat_fixture.py::test_setup - boom",
+        ]
+    )
+    findings, evidence = parse_findings_with_evidence("pytest", output)
+    assert len(findings) == 1
+    assert findings[0].path == "test_compat_fixture.py"
+    assert findings[0].line == 5
+    assert findings[0].rule == "pytest"
+    assert evidence["pytest_failed_tests"] == [
+        {
+            "nodeid": "test_compat_fixture.py::test_b",
+            "path": "test_compat_fixture.py",
+            "line": 5,
+            "reason": "AssertionError",
+        }
+    ]
+    assert (
+        evidence["pytest_error_tests"][0]["nodeid"]
+        == "test_compat_fixture.py::test_setup"
+    )
+
+
+def test_mypy_normalization_records_column_code_and_raw_severity():
+    output = "\n".join(
+        [
+            "a.py:2:3: error: bad [return-value]",
+            "b.py:7:4: note: hint [misc]",
+            "c.py:9: warning: odd",
+        ]
+    )
+    findings, evidence = parse_findings_with_evidence("mypy", output)
+    assert [item.level for item in findings] == ["error", "info", "warning"]
+    assert [item.line for item in findings] == [2, 7, 9]
+    assert findings[0].rule == "return-value"
+    assert evidence["mypy_diagnostics"] == [
+        {
+            "path": "a.py",
+            "line": 2,
+            "severity": "error",
+            "level": "error",
+            "message": "bad",
+            "column": 3,
+            "code": "return-value",
+        },
+        {
+            "path": "b.py",
+            "line": 7,
+            "severity": "note",
+            "level": "info",
+            "message": "hint",
+            "column": 4,
+            "code": "misc",
+        },
+        {
+            "path": "c.py",
+            "line": 9,
+            "severity": "warning",
+            "level": "warning",
+            "message": "odd",
+        },
+    ]
+
+
+def test_richer_normalization_bounds_hostile_fields_and_keeps_finding_shape():
+    long = "x" * 5000
+    findings, evidence = parse_findings_with_evidence(
+        "mypy", f"{long}:12:4: error: {long} [{long}]\n"
+    )
+    assert findings[0].path and len(findings[0].path) <= 500
+    assert len(findings[0].message) <= 300
+    detail = evidence["mypy_diagnostics"][0]
+    assert len(detail["message"]) <= 300
+    assert len(detail["path"]) <= 500
+    assert "code" not in detail
+
+    pytest_findings, pytest_evidence = parse_findings_with_evidence(
+        "pytest", f"FAILED {long} - {long}\n"
+    )
+    assert len(pytest_findings[0].message) <= 300
+    assert len(pytest_evidence["pytest_failed_tests"][0]["nodeid"]) <= 500
+    assert parse_findings("pytest", "FAILED tests/test_a.py::test_b - AssertionError")[
+        0
+    ].model_dump() == {
+        "level": "error",
+        "message": "AssertionError",
+        "path": "tests/test_a.py",
+        "line": None,
+        "rule": "pytest",
+    }
 
 
 HOSTILE_TOOL_OUTPUT = [

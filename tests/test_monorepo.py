@@ -6,7 +6,15 @@ from typer.testing import CliRunner
 
 from codeproof.cli import app
 from codeproof.config import DEFAULT, CheckConfig
-from codeproof.monorepo import WorkspaceSpec, discover, projects_for
+from codeproof.monorepo import (
+    WorkspaceSpec,
+    aggregate,
+    capabilities,
+    discover,
+    project_overview,
+    projects_for,
+    summary,
+)
 
 runner = CliRunner()
 
@@ -147,3 +155,73 @@ def test_aggregate_reports_each_project_without_averaging_away_failures(tmp_path
         runner.invoke(app, ["aggregate", str(root), "--project", "missing"]).exit_code
         == 2
     )
+
+
+def test_project_overview_reports_consent_without_scanning(tmp_path):
+    root, _ = two_project_repo(tmp_path)
+    overview = project_overview(root)
+    assert overview["source"] == "manifest"
+    assert overview["manifest"] == ".codeproof-workspace.yml"
+    assert overview["max_projects"] == 50
+    assert [item["name"] for item in overview["projects"]] == ["api", "worker"]
+    assert all(
+        not item["execution"] and not item["network"] for item in overview["projects"]
+    )
+    assert all(
+        item["policy_source"] == f"services/{item['name']}/.codeproof.yml"
+        for item in overview["projects"]
+    )
+
+
+def test_capabilities_detect_execution_and_network_opt_ins(tmp_path):
+    config = DEFAULT.model_copy(deep=True)
+    for check in config.checks.values():
+        check.enabled = False
+    config.checks["pytest"] = CheckConfig(enabled=True)
+    enabled, execution, network = capabilities(config, tmp_path)
+    assert enabled == ["pytest"]
+    assert execution is True
+    assert network is False
+
+    config.checks["semgrep"] = CheckConfig(enabled=True, config="auto")
+    _, _, network = capabilities(config, tmp_path)
+    assert network is True
+
+    config.checks["semgrep"] = CheckConfig(enabled=True, config="rules.yml")
+    (tmp_path / "rules.yml").write_text("rules: []\n", encoding="utf-8")
+    _, _, network = capabilities(config, tmp_path)
+    # The built-in Semgrep adapter declares network use even with local rules.
+    assert network is True
+
+    config.checks["semgrep"] = CheckConfig(enabled=False)
+    config.checks["syntax"] = CheckConfig(enabled=True)
+    _, execution, network = capabilities(config, tmp_path)
+    assert execution is True  # pytest is still enabled
+    assert network is False
+
+
+def test_manifest_bounds_reject_oversized_fields(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    with pytest.raises(ValueError, match="500 characters"):
+        WorkspaceSpec.model_validate(
+            {"projects": [{"name": "api", "path": "a/" * 300}]}
+        )
+    with pytest.raises(ValueError):
+        WorkspaceSpec.model_validate(
+            {"projects": [{"name": "api", "path": "a", "weight": 10**9}]}
+        )
+
+
+def test_summary_is_bounded_for_untrusted_report_text(tmp_path):
+    root, _ = two_project_repo(tmp_path)
+    report = aggregate(root, names=["api"])
+    report.limitations.append("x" * 5000)
+    report.projects[0].policy_source = "p" * 5000
+    payload = summary(report)
+    assert payload["score"] == report.score
+    assert payload["policy_passed"] is True
+    assert len(payload["projects"]) == 1
+    assert len(payload["projects"][0]["policy_source"]) == 200
+    assert len(payload["limitations"]) <= 20
+    assert all(len(item) <= 300 for item in payload["limitations"])

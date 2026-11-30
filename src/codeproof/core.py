@@ -1,6 +1,10 @@
+import hashlib
+import json
+import platform
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from . import __version__
 from .config import SEVERITY_RANK, normalize_severity
@@ -63,6 +67,66 @@ def _tool_version(name: str) -> str | None:
     except (OSError, subprocess.TimeoutExpired):
         pass
     return None
+
+
+MAX_RULE_FILE_BYTES = 1_048_576
+_POLICY_CONTEXT_KEYS = (
+    "fail_under",
+    "severity_gate",
+    "required_tools",
+    "source_paths",
+    "test_paths",
+    "timeout_seconds",
+    "max_output_bytes",
+    "plugins",
+    "checks",
+)
+
+
+def _context_digest(payload: Any) -> str:
+    raw = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), default=str
+    ).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _file_digest(path: Path) -> str | None:
+    try:
+        resolved = path.resolve(strict=True)
+        if not resolved.is_file():
+            return None
+        with resolved.open("rb") as handle:
+            return hashlib.sha256(handle.read(MAX_RULE_FILE_BYTES)).hexdigest()[:16]
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _execution_context(root: Path, cfg) -> dict[str, Any]:
+    """Collect bounded, non-sensitive facts that affect how checks ran."""
+    data = cfg.model_dump(mode="json")
+    policy = {key: data[key] for key in _POLICY_CONTEXT_KEYS if key in data}
+    context: dict[str, Any] = {
+        "python_version": platform.python_version(),
+        "platform": f"{platform.system()} {platform.machine()}".strip(),
+        "rule_digests": {"policy": _context_digest(policy)},
+    }
+    semgrep = cfg.checks.get("semgrep")
+    if semgrep and semgrep.enabled and semgrep.config:
+        config = semgrep.config[:500]
+        candidate = Path(config)
+        digest = None
+        try:
+            resolved = (
+                candidate if candidate.is_absolute() else root / candidate
+            ).resolve(strict=True)
+            if resolved.is_relative_to(root.resolve()):
+                digest = _file_digest(resolved)
+        except (OSError, RuntimeError, ValueError):
+            pass
+        context["rule_digests"]["semgrep"] = digest or _context_digest(
+            {"config": config}
+        )
+    return context
 
 
 def run(name, root, cfg, timeout, sources, tests, max_output_bytes):
@@ -256,6 +320,7 @@ def scan(root, cfg, fail_under=None, jobs=None, cache=None, policy_pack=None):
         limitations=limitations,
         source_revision=_git_revision(root),
         tool_versions=report_tool_versions,
+        execution_context=_execution_context(root, cfg),
         policy=cfg.model_dump(mode="json"),
         policy_pack=policy_pack,
         severity_gate=cfg.severity_gate,

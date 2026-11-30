@@ -8,6 +8,11 @@ const state = {
   i18n: null,
   locale: 'en',
   runs: [],
+  bundles: [],
+  projects: null,
+  aggregate: null,
+  selectedProjects: new Set(),
+  projectsTouched: false,
   report: null,
   advice: null,
   insights: null,
@@ -19,11 +24,14 @@ const state = {
   cache: new Map(),
   compareTouched: false,
   terminal: null,
+  folder: { path: null, parent: null },
+  previewTimer: null,
   lastFocus: null,
 };
 
 const PAGE_KEYS = {
   overview: ['page.overview.title', 'page.overview.desc'],
+  projects: ['page.projects.title', 'page.projects.desc'],
   history: ['page.history.title', 'page.history.desc'],
   tools: ['page.tools.title', 'page.tools.desc'],
   policy: ['page.policy.title', 'page.policy.desc'],
@@ -142,7 +150,93 @@ function syncRepository() {
   button.title = state.meta.target || '';
   const roots = state.meta.repository_roots || [];
   $('#repo-root-hint').textContent = t('repo.allowed', 'Allowed roots: {roots}', {roots: roots.join(' · ')});
-  $('#repo-browse').hidden = !(state.meta.desktop && window.pywebview?.api?.choose_folder);
+}
+function repoHeaders() {
+  return {'Content-Type': 'application/json', 'X-CodeProof-Token': state.meta?.token || ''};
+}
+function previewRows(kind, data) {
+  const rows = [[t('repo.previewName', 'Repository'), data.name || '—']];
+  if (kind === 'github') {
+    rows.push([t('repo.previewLocation', 'Clone destination'), data.destination || '—']);
+    rows.push([t('repo.previewBranch', 'Branch'), data.branch || t('repo.defaultBranch', 'Default branch')]);
+    rows.push([t('repo.previewCloneUrl', 'Clone URL'), data.clone_url || '—']);
+    rows.push([t('repo.previewNetwork', 'Network'), t('repo.requiresNetwork', 'Required for this clone')]);
+  } else {
+    rows.push([t('repo.previewLocation', 'Location'), data.path || '—']);
+    if (data.git?.branch) rows.push([t('repo.previewBranch', 'Branch'), data.git.branch]);
+    if (data.git?.commit) rows.push([t('repo.previewCommit', 'Commit'), data.git.commit]);
+    const policy = data.policy || {};
+    rows.push([t('repo.previewPolicy', 'Policy'), `${policy.fail_under ?? '—'}% · ${(policy.enabled_checks || []).length} ${t('repo.checks', 'checks')}`]);
+    rows.push([t('repo.previewRequired', 'Required'), (policy.required_tools || []).join(', ') || t('repo.none', 'none')]);
+    rows.push([t('repo.previewFiles', 'Python files'), `${data.files?.source ?? 0} ${t('repo.source', 'source')} · ${data.files?.tests ?? 0} ${t('repo.tests', 'tests')}${data.files?.truncated ? '+' : ''}`]);
+    rows.push([t('repo.previewPolicyFile', 'Policy file'), data.policy_file ? t('repo.customPolicy', 'Custom') : t('repo.defaultPolicy', 'Defaults')]);
+  }
+  return rows.map(([label, value]) => `<div><dt>${escapeHTML(label)}</dt><dd>${escapeHTML(value)}</dd></div>`).join('');
+}
+async function showPreview(kind, payload) {
+  const panel = $('#repo-preview');
+  panel.hidden = false;
+  $('#repo-preview-kind').textContent = kind === 'github'
+    ? t('repo.githubTitle', 'GitHub repository')
+    : t('repo.localTitle', 'Local folder');
+  $('#repo-preview-body').innerHTML = `<p class="muted">${tr('repo.previewLoading', 'Reading repository metadata…')}</p>`;
+  try {
+    const data = await api('/api/repository/preview', {
+      method: 'POST', headers: repoHeaders(), body: JSON.stringify({kind, ...payload}),
+    });
+    $('#repo-preview-body').innerHTML = previewRows(kind, data);
+  } catch (exc) {
+    $('#repo-preview-body').innerHTML = `<p class="error">${escapeHTML(exc.message)}</p>`;
+  }
+}
+function clearPreview() {
+  $('#repo-preview').hidden = true;
+  $('#repo-preview-body').innerHTML = '';
+}
+function schedulePreview(kind, payload) {
+  clearTimeout(state.previewTimer);
+  state.previewTimer = setTimeout(() => showPreview(kind, payload), 250);
+}
+function folderError(message) {
+  $('#folder-error').textContent = message || '';
+  $('#folder-error').hidden = !message;
+}
+async function loadFolderList(path) {
+  folderError('');
+  $('#folder-list').innerHTML = `<p class="muted">${tr('folder.loading', 'Loading folders…')}</p>`;
+  try {
+    const data = await api('/api/repository/browse', {
+      method: 'POST', headers: repoHeaders(), body: JSON.stringify({path}),
+    });
+    state.folder = data;
+    $('#folder-path').textContent = data.path;
+    $('#folder-path').title = data.path;
+    $('#folder-up').disabled = !data.parent;
+    $('#folder-up').dataset.path = data.parent || '';
+    $('#folder-list').innerHTML = data.children.length
+      ? data.children.map(child => `<button type="button" class="folder-item" data-path="${escapeHTML(child.path)}"><span aria-hidden="true">▸</span> ${escapeHTML(child.name)}</button>`).join('')
+      : `<p class="muted">${tr('folder.empty', 'No subfolders here. Select this folder.')}</p>`;
+    document.querySelectorAll('.folder-item').forEach(button => {
+      button.onclick = () => guard(() => loadFolderList(button.dataset.path))();
+    });
+  } catch (exc) {
+    folderError(exc.message);
+    $('#folder-list').innerHTML = '';
+  }
+}
+function openFolderBrowser(opener) {
+  $('#folder-native').hidden = !(state.meta?.desktop && window.pywebview?.api?.choose_folder);
+  folderError('');
+  openModal('folder-dialog', opener);
+  return loadFolderList(state.meta?.target);
+}
+function selectFolder() {
+  const path = state.folder?.path;
+  if (!path) return;
+  $('#repo-path').value = path;
+  $('#folder-dialog').close();
+  repoError('');
+  showPreview('local', {path});
 }
 function openRepoDialog(opener) {
   if (!state.meta) return;
@@ -154,6 +248,7 @@ function openRepoDialog(opener) {
   $('#repo-clone').disabled = true;
   syncRepository();
   openModal('repo-dialog', opener);
+  showPreview('local', {path: state.meta.target});
 }
 async function switchRepository(button, endpoint, payload, successKey, afterSuccess = null) {
   const label = button.textContent;
@@ -161,10 +256,11 @@ async function switchRepository(button, endpoint, payload, successKey, afterSucc
   $('#repo-success').hidden = true;
   button.disabled = true;
   button.textContent = t('repo.working', 'Working…');
+  clearTimeout(state.previewTimer);
   try {
     await api(endpoint, {
       method: 'POST',
-      headers: {'Content-Type': 'application/json', 'X-CodeProof-Token': state.meta.token},
+      headers: repoHeaders(),
       body: JSON.stringify(payload),
     });
     state.meta = await api('/api/workspace');
@@ -200,7 +296,8 @@ function navigate() {
 }
 async function getReport(id) {
   if (!state.cache.has(id)) {
-    if (state.cache.size >= 50) state.cache.delete(state.cache.keys().next().value);
+    const cap = Math.max(1, Number(state.meta?.retention) || 50);
+    if (state.cache.size >= cap) state.cache.delete(state.cache.keys().next().value);
     state.cache.set(id, await api(`/api/runs/${id}`));
   }
   return state.cache.get(id);
@@ -233,6 +330,9 @@ async function refresh() {
     renderNextActions();
     renderInsights();
     renderHistory();
+    await loadProjects();
+    await loadAggregate();
+    await loadBundles();
   } finally {
     main?.setAttribute('aria-busy', 'false');
   }
@@ -396,7 +496,7 @@ function renderInsights() {
       ? `<ul>${item.citations.map(citation => `<li>${escapeHTML(citation)}</li>`).join('')}</ul>`
       : '';
     const draft = item.fix_draft
-      ? `<details><summary><strong>${tr('insights.draft', 'Reviewable diff draft')}</strong> · ${escapeHTML(item.fix_draft.path)}:${item.fix_draft.line}</summary><pre class="insight-diff">${escapeHTML(item.fix_draft.diff)}</pre><div class="insight-copy"><button class="secondary small" data-insight-copy="${index}">${tr('insights.copyDiff', 'Copy diff')}</button><span class="muted">${tr('insights.applyWarning', 'CodeProof does not apply changes.')}</span></div></details>`
+      ? `<details><summary><strong>${tr('insights.draft', 'Reviewable diff draft')}</strong> · ${escapeHTML(item.fix_draft.path)}:${item.fix_draft.line}</summary><pre class="insight-diff" tabindex="0" aria-label="${tr('aria.diffDraft', 'Reviewable diff draft')}">${escapeHTML(item.fix_draft.diff)}</pre><div class="insight-copy"><button class="secondary small" data-insight-copy="${index}">${tr('insights.copyDiff', 'Copy diff')}</button><span class="muted">${tr('insights.applyWarning', 'CodeProof does not apply changes.')}</span></div></details>`
       : `<p class="muted">${tr('insights.noDraft', 'No automatic draft for this finding. Follow the steps and review the evidence.')}</p>`;
     return `<article class="insight-card"><div class="next-card-head"><span class="next-rank" aria-hidden="true">${index + 1}</span><strong>${escapeHTML(item.title)}</strong><span class="badge ${escapeHTML(item.severity)}">${escapeHTML(item.severity)}</span></div><p><strong>${tr('insights.steps', 'Suggested steps')}:</strong></p>${steps}<p><strong>${tr('insights.citations', 'Evidence cited')}:</strong></p>${citations}${draft}</article>`;
   }).join('');
@@ -448,7 +548,7 @@ function showEvidence(index) {
   const check = state.report.results[index];
   $('#evidence-title').textContent = `${check.name} ${t('dialog.evidence', 'Check evidence')}`;
   const required = t(check.required ? 'check.required' : 'check.optional', check.required ? 'Required' : 'Optional');
-  $('#evidence').innerHTML = `${badge(check.status)}<p>${escapeHTML(check.summary)}</p><p class="muted">${tr('evidence.weight', 'Weight {value}', {value: check.weight})} · ${escapeHTML(required)}</p>${check.findings.length ? `<h3>${tr('evidence.normalized', 'Normalized findings')}</h3><ul>${check.findings.map(finding => `<li><strong>${escapeHTML(finding.rule || finding.level)}</strong> · ${escapeHTML(finding.path || t('findings.noLocation', 'No location'))}<p>${escapeHTML(finding.message)}</p></li>`).join('')}</ul>` : ''}${check.command.length ? `<h3>${tr('evidence.command', 'Command arguments')}</h3><pre tabindex="0">${escapeHTML(JSON.stringify(check.command, null, 2))}</pre>` : ''}${check.raw_output ? `<h3>${tr('evidence.raw', 'Raw tool output')}</h3><pre tabindex="0">${escapeHTML(check.raw_output)}</pre>` : ''}<h3>${tr('dialog.evidence', 'Check evidence')}</h3><pre tabindex="0">${escapeHTML(JSON.stringify(check.evidence, null, 2))}</pre>`;
+  $('#evidence').innerHTML = `${badge(check.status)}<p>${escapeHTML(check.summary)}</p><p class="muted">${tr('evidence.weight', 'Weight {value}', {value: check.weight})} · ${escapeHTML(required)}</p>${check.findings.length ? `<h3>${tr('evidence.normalized', 'Normalized findings')}</h3><ul>${check.findings.map(finding => `<li><strong>${escapeHTML(finding.rule || finding.level)}</strong> · ${escapeHTML(finding.path || t('findings.noLocation', 'No location'))}<p>${escapeHTML(finding.message)}</p></li>`).join('')}</ul>` : ''}${check.command.length ? `<h3>${tr('evidence.command', 'Command arguments')}</h3><pre tabindex="0" aria-label="${tr('aria.checkCommand', 'Command arguments')}">${escapeHTML(JSON.stringify(check.command, null, 2))}</pre>` : ''}${check.raw_output ? `<h3>${tr('evidence.raw', 'Raw tool output')}</h3><pre tabindex="0" aria-label="${tr('aria.rawOutput', 'Raw tool output')}">${escapeHTML(check.raw_output)}</pre>` : ''}<h3>${tr('dialog.evidence', 'Check evidence')}</h3><pre tabindex="0" aria-label="${tr('aria.checkEvidence', 'Check evidence data')}">${escapeHTML(JSON.stringify(check.evidence, null, 2))}</pre>`;
   openModal('evidence-dialog');
 }
 
@@ -471,6 +571,197 @@ function renderHistory() {
   $('#compare').disabled = complete.length < 2;
 }
 
+function bundleRow(item) {
+  const name = String(item.name || '');
+  const verified = item.verified === true;
+  const report = item.report || {};
+  const artifacts = Array.isArray(item.artifacts) ? item.artifacts.length : 0;
+  const statusKey = verified ? 'bundle.verified' : 'bundle.unverified';
+  const statusLabel = verified ? 'Checksum verified' : 'Checksum failed';
+  const encoded = encodeURIComponent(name);
+  const safeName = escapeHTML(name);
+  return `<div class="bundle-row"><div class="bundle-row-main"><strong>${safeName}</strong> <span class="badge ${verified ? 'passed' : 'error'}">${tr(statusKey, statusLabel)}</span><p>${escapeHTML(item.description || item.error || item.source || '')}</p><p class="bundle-code">${escapeHTML(item.bundle_sha256 || '—')}</p><p>${tr('bundle.artifactCount', '{count} file(s)', {count: artifacts})} · ${escapeHTML(report.project || '—')} · ${escapeHTML(String(report.score ?? '—'))}/100</p></div><div class="bundle-row-actions"><button class="secondary small" type="button" data-bundle-inspect="${safeName}">${tr('bundle.inspect', 'Inspect')}</button> <button class="secondary small" type="button" data-bundle-verify="${safeName}">${tr('bundle.verify', 'Verify')}</button>${verified ? `<a class="text-link" href="/api/bundles/${encoded}/download" download="codeproof-bundle-${encoded}.json">${tr('bundle.download', 'Download JSON ↓')}</a>` : ''}</div></div>`;
+}
+
+function renderBundles() {
+  const selector = $('#bundle-run');
+  if (selector) {
+    const old = selector.value;
+    const complete = state.runs.filter(run => run.status === 'complete');
+    selector.innerHTML = complete.map(run => `<option value="${escapeHTML(run.id)}">${escapeHTML(date(run.created))} · ${run.score}/100 · ${escapeHTML(run.id.slice(0, 6))}</option>`).join('');
+    if (complete.some(run => run.id === old)) selector.value = old;
+  }
+  const list = $('#bundle-list');
+  if (!list) return;
+  list.innerHTML = state.bundles.length
+    ? state.bundles.map(bundleRow).join('')
+    : `<p class="muted">${tr('bundle.none', 'No bundles yet. Create one from a completed scan.')}</p>`;
+  document.querySelectorAll('[data-bundle-inspect]').forEach(button => button.onclick = () => {
+    const detail = $('#bundle-detail');
+    detail.hidden = false;
+    detail.innerHTML = `<p class="muted">${tr('bundle.loading', 'Reading bundle metadata…')}</p>`;
+    guard(async () => {
+      const data = await api(`/api/bundles/${encodeURIComponent(button.dataset.bundleInspect)}`);
+      detail.innerHTML = `<h3>${tr('bundle.details', 'Bundle details')}</h3><pre tabindex="0" aria-label="${tr('aria.bundleMetadata', 'Bundle metadata')}">${escapeHTML(JSON.stringify(data, null, 2))}</pre>`;
+      $('#bundle-status').textContent = '';
+    })();
+  });
+  document.querySelectorAll('[data-bundle-verify]').forEach(button => button.onclick = () => {
+    guard(async () => {
+      const result = await api('/api/bundles/verify', {
+        method: 'POST', headers: repoHeaders(),
+        body: JSON.stringify({name: button.dataset.bundleVerify}),
+      });
+      $('#bundle-status').textContent = t('bundle.verifyOk', "Bundle '{name}' checksum verified.", {name: result.name});
+      await loadBundles();
+    })();
+  });
+}
+
+async function loadBundles() {
+  state.bundles = await api('/api/bundles');
+  renderBundles();
+}
+
+async function loadProjects() {
+  try {
+    state.projects = await api('/api/projects');
+  } catch (exc) {
+    state.projects = {source: 'error', projects: [], error: exc.message};
+  }
+  renderProjects();
+}
+
+async function loadAggregate() {
+  try {
+    state.aggregate = await api('/api/aggregate');
+  } catch (exc) {
+    state.aggregate = {status: 'error', error: exc.message, report: null};
+  }
+  renderAggregate();
+}
+
+function updateAggregateControls() {
+  const run = $('#aggregate-run');
+  const projects = state.projects?.projects || [];
+  if (!run) return;
+  if (!projects.length) {
+    $('#aggregate-execution-label').hidden = true;
+    $('#aggregate-network-label').hidden = true;
+    run.disabled = true;
+    return;
+  }
+  const selected = projects.filter(item => state.selectedProjects.has(item.name));
+  const needsExecution = selected.some(item => item.execution);
+  const needsNetwork = selected.some(item => item.network);
+  $('#aggregate-execution-label').hidden = !needsExecution;
+  $('#aggregate-network-label').hidden = !needsNetwork;
+  run.disabled = !selected.length || state.aggregate?.status === 'running'
+    || (needsExecution && !$('#aggregate-execution').checked)
+    || (needsNetwork && !$('#aggregate-network').checked);
+}
+
+function renderProjects() {
+  const root = $('#project-list');
+  if (!root) return;
+  const status = $('#projects-status');
+  if (!state.projects || state.projects.source === 'error') {
+    status.textContent = state.projects?.error || '';
+    root.innerHTML = '';
+    updateAggregateControls();
+    return;
+  }
+  const projects = state.projects.projects || [];
+  const known = new Set(projects.map(item => item.name));
+  if (!state.projectsTouched) state.selectedProjects = new Set(known);
+  else state.selectedProjects = new Set([...state.selectedProjects].filter(name => known.has(name)));
+  status.textContent = t('projects.source', 'Source: {source} · {count} project(s)', {
+    source: state.projects.source,
+    count: projects.length,
+  });
+  root.innerHTML = projects.length
+    ? projects.map(item => {
+      const name = String(item.name || '');
+      const checked = state.selectedProjects.has(name) ? ' checked' : '';
+      const flags = item.execution
+        ? `<span class="badge warn">${tr('projects.execution', 'Executes code')}</span>`
+        : item.network
+          ? `<span class="badge warn">${tr('projects.network', 'Uses network')}</span>`
+          : `<span class="badge passed">${tr('projects.localOnly', 'Local checks only')}</span>`;
+      return `<label class="project-row"><input type="checkbox" data-project="${escapeHTML(name)}"${checked}><span class="project-details"><strong>${escapeHTML(name)}</strong><p>${escapeHTML(item.path || '.')} · ${tr('projects.weight', 'weight {value}', {value: item.weight})}</p><p>${escapeHTML(item.policy_source || '—')}</p><span class="project-meta">${flags}</span></span></label>`;
+    }).join('')
+    : `<p class="muted">${tr('projects.none', 'No projects found. Add .codeproof-workspace.yml or a project marker file.')}</p>`;
+  document.querySelectorAll('[data-project]').forEach(input => input.onchange = () => {
+    state.projectsTouched = true;
+    if (input.checked) state.selectedProjects.add(input.dataset.project);
+    else state.selectedProjects.delete(input.dataset.project);
+    updateAggregateControls();
+  });
+  updateAggregateControls();
+}
+
+function renderAggregate() {
+  const root = $('#aggregate-result');
+  if (!root) return;
+  const status = $('#aggregate-status');
+  const job = state.aggregate;
+  if (!job) {
+    status.textContent = '';
+    root.innerHTML = '';
+    updateAggregateControls();
+    return;
+  }
+  if (job.status === 'running') {
+    status.textContent = t('aggregate.running', 'Aggregating {count} selected project(s)…', {count: state.selectedProjects.size});
+    root.innerHTML = `<p class="muted">${tr('aggregate.loading', 'Waiting for each project scan to finish. This panel refreshes automatically.')}</p>`;
+    updateAggregateControls();
+    return;
+  }
+  if (job.status === 'error') {
+    status.textContent = job.error || t('aggregate.failed', 'Aggregation failed.');
+    root.innerHTML = `<p class="error">${escapeHTML(job.error || status.textContent)}</p>`;
+    updateAggregateControls();
+    return;
+  }
+  if (job.status !== 'complete' || !job.report) {
+    status.textContent = '';
+    root.innerHTML = `<p class="muted">${tr('aggregate.none', 'No workspace aggregation yet. Select projects and choose Aggregate.')}</p>`;
+    updateAggregateControls();
+    return;
+  }
+  const report = job.report;
+  const counts = report.counts || {};
+  status.textContent = t('aggregate.completed', 'Aggregated {date}', {date: date(report.generated_at)});
+  const metrics = [
+    ['aggregate.score', 'Score', `${report.score}/100 · ${report.grade || '—'}`],
+    ['aggregate.projects', 'Projects', counts.projects ?? report.projects.length],
+    ['aggregate.passed', 'Passed', counts.passed ?? '—'],
+    ['aggregate.failedCount', 'Failed', counts.failed ?? '—'],
+    ['aggregate.findings', 'Findings', counts.findings ?? '—'],
+  ];
+  root.innerHTML = `<div class="aggregate-summary">${metrics.map(([key, label, value]) => `<div><strong>${escapeHTML(String(value))}</strong><span>${tr(key, label)}</span></div>`).join('')}</div><p class="notice">${report.policy_passed ? tr('aggregate.policyPass', 'Every selected project passed its policy.') : tr('aggregate.policyFail', 'At least one project failed its policy or the aggregate threshold.')}</p><div>${(report.projects || []).map(item => `<div class="aggregate-project"><div class="aggregate-project-main"><strong>${escapeHTML(item.name)}</strong><p>${escapeHTML(item.path)} · ${escapeHTML(item.policy_source)} · ${tr('projects.weight', 'weight {value}', {value: item.weight})}</p></div><span class="badge ${item.policy_passed ? 'passed' : 'failed'}">${tr(item.policy_passed ? 'status.passed' : 'status.failed', item.policy_passed ? 'passed' : 'failed')}</span><strong>${escapeHTML(String(item.score))}/100</strong><span class="muted">${escapeHTML(String(item.findings ?? 0))} ${t('summary.findingsCount', 'findings')}</span></div>`).join('')}</div>${(report.limitations || []).length ? `<h3>${tr('aggregate.limits', 'Limits')}</h3><ul class="aggregate-limitations">${report.limitations.map(text => `<li>${escapeHTML(text)}</li>`).join('')}</ul>` : ''}<div class="bundle-actions"><a class="text-link" href="/api/aggregate/download?format=json" download="codeproof-workspace-report.json">${tr('aggregate.downloadJson', 'Download JSON ↓')}</a><a class="text-link" href="/api/aggregate/download?format=markdown" download="codeproof-workspace-report.md">${tr('aggregate.downloadMarkdown', 'Download Markdown ↓')}</a><a class="text-link" href="/api/aggregate/download?format=html" download="codeproof-workspace-report.html">${tr('aggregate.downloadHtml', 'Download HTML ↓')}</a></div><details><summary>${tr('aggregate.details', 'View bounded UI metadata')}</summary><pre tabindex="0" aria-label="${tr('aria.aggregateDetails', 'Aggregate report metadata')}">${escapeHTML(JSON.stringify(report, null, 2))}</pre></details>`;
+  updateAggregateControls();
+}
+
+function renderPolicyFacts() {
+  const cfg = state.meta.policy;
+  $('#policy-yaml').textContent = state.meta.policy_yaml;
+  $('#policy-facts').innerHTML = [
+    [t('policy.minScore', 'Minimum score'), `${cfg.fail_under} / 100`],
+    [t('policy.requiredTools', 'Required tools'), cfg.required_tools.join(', ') || t('policy.none', 'None')],
+    [t('policy.severityGate', 'Severity gate'), cfg.severity_gate || t('policy.off', 'off')],
+    [t('policy.cache', 'Result cache'), state.meta.cache?.enabled ? t('policy.results', '{count} result(s)', {count: state.meta.cache.entries}) : t('policy.off', 'off')],
+    [t('policy.retention', 'History retention'), t('policy.runs', '{count} run(s)', {count: state.meta.retention})],
+    [t('policy.timeout', 'Tool timeout'), t('policy.seconds', '{count} seconds', {count: cfg.timeout_seconds})],
+    [t('policy.workers', 'Configured workers'), String(cfg.jobs)],
+  ].map(([label, value]) => `<div class="policy-fact"><span>${escapeHTML(label)}</span><strong>${escapeHTML(value)}</strong></div>`).join('');
+  const max = Number(state.meta.retention_max) || 500;
+  const input = $('#retention-count');
+  input.max = String(max);
+  input.value = String(state.meta.retention);
+  $('#retention-hint').textContent = t('policy.retentionHint', 'Keeps at most {count} run(s). Older runs are removed when the limit is lowered or a new scan starts.', {count: state.meta.retention});
+}
+
 function renderTools() {
   $('#tools-count').textContent = t('tools.count', '{count} integrated checks', {count: state.meta.tools.length});
   $('#tools').innerHTML = state.meta.tools.map(tool => `<article class="tool-card"><div class="tool-card-top"><span class="mini-icon" aria-hidden="true">${escapeHTML(tool.id[0].toUpperCase())}</span><h3>${escapeHTML(tool.id)}</h3>${badge(tool.available ? 'passed' : 'unavailable')}</div><strong>${escapeHTML(tool.label)}</strong><p>${escapeHTML(tool.description)}</p><code>${escapeHTML(tool.available ? t('tools.ready', 'Ready to use in a scan preset') : tool.install)}</code></article>`).join('');
@@ -488,16 +779,7 @@ function renderTools() {
     await navigator.clipboard.writeText(fullCommand(quickstarts[Number(button.dataset.quick)]));
     button.textContent = t('copied', 'Copied ✓');
   }));
-  const cfg = state.meta.policy;
-  $('#policy-yaml').textContent = state.meta.policy_yaml;
-  $('#policy-facts').innerHTML = [
-    [t('policy.minScore', 'Minimum score'), `${cfg.fail_under} / 100`],
-    [t('policy.requiredTools', 'Required tools'), cfg.required_tools.join(', ') || t('policy.none', 'None')],
-    [t('policy.severityGate', 'Severity gate'), cfg.severity_gate || t('policy.off', 'off')],
-    [t('policy.cache', 'Result cache'), state.meta.cache?.enabled ? t('policy.results', '{count} result(s)', {count: state.meta.cache.entries}) : t('policy.off', 'off')],
-    [t('policy.timeout', 'Tool timeout'), t('policy.seconds', '{count} seconds', {count: cfg.timeout_seconds})],
-    [t('policy.workers', 'Configured workers'), String(cfg.jobs)],
-  ].map(([label, value]) => `<div class="policy-fact"><span>${escapeHTML(label)}</span><strong>${escapeHTML(value)}</strong></div>`).join('');
+  renderPolicyFacts();
   const guides = [
     ['guide.preCommit', 'quick'],
     ['guide.pr', 'quality'],
@@ -556,12 +838,55 @@ for (const id of ['finding-search', 'finding-tool', 'finding-severity']) {
 $('#prev').onclick = () => { state.page--; renderFindings(); };
 $('#next').onclick = () => { state.page++; renderFindings(); };
 $('#refresh').onclick = guard(refresh);
+$('#projects-refresh').onclick = () => guard(async () => {
+  await Promise.all([loadProjects(), loadAggregate()]);
+})();
+for (const id of ['aggregate-execution', 'aggregate-network', 'aggregate-cache']) {
+  $(`#${id}`).onchange = updateAggregateControls;
+}
+$('#aggregate-run').onclick = () => {
+  const button = $('#aggregate-run');
+  const status = $('#aggregate-status');
+  button.disabled = true;
+  status.textContent = t('aggregate.starting', 'Starting workspace aggregation…');
+  guard(async () => {
+    try {
+      const result = await api('/api/aggregate', {
+        method: 'POST', headers: repoHeaders(),
+        body: JSON.stringify({
+          projects: [...state.selectedProjects],
+          jobs: Number($('#aggregate-jobs').value),
+          cache: $('#aggregate-cache').checked,
+          allow_execution: $('#aggregate-execution').checked,
+          allow_network: $('#aggregate-network').checked,
+        }),
+      });
+      state.aggregate = {
+        status: 'running', id: result.id, created: new Date().toISOString(),
+        error: null, report: null, formats: [],
+      };
+      renderAggregate();
+      await loadAggregate();
+    } catch (exc) {
+      status.textContent = exc.message;
+      updateAggregateControls();
+    }
+  })();
+};
 
 $('#repo-network').addEventListener('change', event => {
   $('#repo-clone').disabled = !event.target.checked || !$('#repo-url').value.trim();
 });
 $('#repo-url').addEventListener('input', () => {
   $('#repo-clone').disabled = !$('#repo-network').checked || !$('#repo-url').value.trim();
+  const value = $('#repo-url').value.trim();
+  if (value) schedulePreview('github', {url: value});
+  else clearPreview();
+});
+$('#repo-path').addEventListener('input', () => {
+  const value = $('#repo-path').value.trim();
+  if (value) schedulePreview('local', {path: value});
+  else clearPreview();
 });
 $('#repo-local').onclick = event => switchRepository(
   event.currentTarget,
@@ -576,17 +901,19 @@ $('#repo-clone').onclick = event => switchRepository(
   'repo.githubSuccess',
   () => openScan('quality'),
 );
-$('#repo-browse').onclick = guard(async () => {
+$('#repo-browse').onclick = event => guard(() => openFolderBrowser(event.currentTarget))();
+$('#folder-up').onclick = () => guard(() => loadFolderList($('#folder-up').dataset.path))();
+$('#folder-select').onclick = selectFolder;
+$('#folder-native').onclick = guard(async () => {
   const bridge = window.pywebview?.api;
-  if (!bridge?.choose_folder) {
-    repoError(t('repo.desktopBrowseOnly', 'Browse is available in the desktop launch. Type a path here in the browser.'));
-    return;
-  }
+  if (!bridge?.choose_folder) return;
   const result = await bridge.choose_folder();
-  if (result?.error) repoError(result.error);
+  if (result?.error) folderError(result.error);
   else if (result?.path) {
+    $('#folder-dialog').close();
     $('#repo-path').value = result.path;
     repoError('');
+    showPreview('local', {path: result.path});
   }
 });
 
@@ -681,7 +1008,7 @@ $('#compare').onclick = guard(async () => {
   }
   const query = new URLSearchParams({baseline, current});
   const data = await api(`/api/compare?${query}`);
-  $('#comparison').innerHTML = `${data.configuration_changed ? `<p class="notice">${tr('compare.configuration')}</p>` : ''}${data.source_revision_changed ? `<p class="notice">${tr('compare.revision')}</p>` : ''}<div class="comparison-metrics"><div><strong>${data.score_delta > 0 ? '+' : ''}${data.score_delta.toFixed(2)}</strong><span>${tr('summary.scoreDifference', 'Score difference')}</span></div><div><strong>${data.added.length}</strong><span>${tr('summary.newFindings', 'New findings')}</span></div><div><strong>${data.resolved.length}</strong><span>${tr('summary.resolvedFindings', 'Resolved findings')}</span></div><div><strong>${data.changed.length}</strong><span>${tr('summary.movedFindings', 'Moved or reclassified')}</span></div></div>${comparisonGroups(data)}<p class="muted">${tr('compare.identity', 'Matched by {method}; line moves are not new findings. Up to 100 findings per group are shown.', {method: data.identity_method})}</p>`;
+  $('#comparison').innerHTML = `${data.configuration_changed ? `<p class="notice">${tr('compare.configuration')}</p>` : ''}${data.source_revision_changed ? `<p class="notice">${tr('compare.revision')}</p>` : ''}${data.rules_changed ? `<p class="notice">${tr('compare.rules')}</p>` : ''}${data.tool_versions_changed ? `<p class="notice">${tr('compare.tools')}</p>` : ''}${data.environment_changed ? `<p class="notice">${tr('compare.environment')}</p>` : ''}<div class="comparison-metrics"><div><strong>${data.score_delta > 0 ? '+' : ''}${data.score_delta.toFixed(2)}</strong><span>${tr('summary.scoreDifference', 'Score difference')}</span></div><div><strong>${data.added.length}</strong><span>${tr('summary.newFindings', 'New findings')}</span></div><div><strong>${data.resolved.length}</strong><span>${tr('summary.resolvedFindings', 'Resolved findings')}</span></div><div><strong>${data.changed.length}</strong><span>${tr('summary.movedFindings', 'Moved or reclassified')}</span></div></div>${comparisonGroups(data)}<p class="muted">${tr('compare.identity', 'Matched by {method}; line moves are not new findings. Up to 100 findings per group are shown.', {method: data.identity_method})}</p>`;
 });
 
 $('#scope-changes').onclick = guard(async () => {
@@ -711,6 +1038,80 @@ $('#download-policy').onclick = () => {
   anchor.download = '.codeproof.yml';
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+$('#retention-apply').onclick = guard(async () => {
+  const max = Number(state.meta.retention_max) || 500;
+  const value = Number($('#retention-count').value);
+  const status = $('#retention-status');
+  if (!Number.isInteger(value) || value < 1 || value > max) {
+    status.textContent = t('policy.retentionInvalid', 'Choose a whole number between 1 and {max}.', {max});
+    return;
+  }
+  const button = $('#retention-apply');
+  button.disabled = true;
+  try {
+    const result = await api('/api/retention', {
+      method: 'POST',
+      headers: repoHeaders(),
+      body: JSON.stringify({retention: value}),
+    });
+    state.meta.retention = result.retention;
+    state.cache.clear();
+    await refresh();
+    renderPolicyFacts();
+    status.textContent = t('policy.retentionSaved', 'Retention set to {count} run(s); removed {pruned} older run(s).', {count: result.retention, pruned: result.pruned});
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('#bundle-refresh').onclick = () => {
+  guard(async () => {
+    await loadBundles();
+    $('#bundle-status').textContent = '';
+  })();
+};
+$('#bundle-create-btn').onclick = () => {
+  const status = $('#bundle-status');
+  const run = $('#bundle-run').value;
+  const name = $('#bundle-name').value.trim();
+  const raw = $('#bundle-artifacts').value.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
+  if (!run) {
+    status.textContent = t('bundle.selectRun', 'Select a completed run first.');
+    return;
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
+    status.textContent = t('bundle.enterName', 'Enter a bundle name using letters, digits, dots, dashes or underscores.');
+    return;
+  }
+  if (raw.length > 20 || raw.some(value => !value || value.length > 300)) {
+    status.textContent = t('bundle.invalidArtifacts', 'Use at most 20 short ROLE:PATH entries, one per line.');
+    return;
+  }
+  const button = $('#bundle-create-btn');
+  button.disabled = true;
+  (async () => {
+    try {
+      const result = await api('/api/bundles', {
+        method: 'POST', headers: repoHeaders(),
+        body: JSON.stringify({
+          run, name,
+          description: $('#bundle-description').value.trim(),
+          artifacts: raw,
+          replace: $('#bundle-replace').checked,
+        }),
+      });
+      status.textContent = t('bundle.createdOk', "Bundle '{name}' created. Checksum: {sha256}", {name: result.name, sha256: result.bundle_sha256});
+      $('#bundle-detail').hidden = true;
+      $('#bundle-name').value = '';
+      $('#bundle-replace').checked = false;
+      await loadBundles();
+    } catch (exc) {
+      status.textContent = exc.message;
+    } finally {
+      button.disabled = false;
+    }
+  })();
 };
 
 function readStored(key) {
@@ -781,6 +1182,9 @@ function applyI18n(rerender = true) {
     renderNextActions();
     renderInsights();
     renderHistory();
+    renderProjects();
+    renderAggregate();
+    renderBundles();
     renderTools();
   }
 }
@@ -810,7 +1214,9 @@ function chooseLocale(catalog) {
 
 async function poll() {
   try { await refresh(); } catch (exc) { error(t('error.refresh', 'Cannot refresh workspace: {message}', {message: exc.message})); }
-  setTimeout(poll, state.runs.some(run => run.status === 'running') ? 1500 : 10000);
+  const busy = state.runs.some(run => run.status === 'running')
+    || state.aggregate?.status === 'running';
+  setTimeout(poll, busy ? 1500 : 10000);
 }
 
 navigate();

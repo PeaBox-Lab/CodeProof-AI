@@ -13,13 +13,27 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from subprocess import TimeoutExpired
+from typing import Any
 from urllib.parse import urlsplit
 
+from .config import load
 from .process import run_bounded
 
 MAX_INPUT_CHARS = 500
 MAX_CLONE_SECONDS = 180
 MAX_CLONE_OUTPUT = 8_000
+MAX_BROWSE_ENTRIES = 200
+MAX_PREVIEW_FILES = 5_000
+SKIP_DIRS = {
+    ".git",
+    ".venv",
+    "__pycache__",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    "node_modules",
+}
 
 _OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 _REPO = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
@@ -124,7 +138,9 @@ def resolve_local_path(
     try:
         target = candidate.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
-        raise ValueError("That folder does not exist") from exc
+        raise ValueError(
+            "That folder does not exist. Use Browse to choose a folder inside an allowed root."
+        ) from exc
     if not target.is_dir():
         raise ValueError("That path is not a folder")
     if not any(target == root or root in target.parents for root in allowed_roots):
@@ -142,6 +158,143 @@ def _next_destination(clone_root: Path, spec: GitHubSpec) -> Path:
             return target
         target = clone_root / f"{spec.destination_name}-{index}"
     raise ValueError("Too many clones with this name; choose a local folder instead")
+
+
+def _inside_roots(path: Path, roots: list[Path] | tuple[Path, ...]) -> bool:
+    return any(path == root or root in path.parents for root in roots)
+
+
+def browse_directory(
+    value: object,
+    allowed_roots: list[Path] | tuple[Path, ...],
+    base: Path | None = None,
+) -> dict[str, Any]:
+    """List subfolders inside the allowed roots for the in-app folder browser."""
+    target = resolve_local_path(value, allowed_roots, base)
+    children: list[dict[str, str]] = []
+    try:
+        entries = sorted(target.iterdir(), key=lambda item: item.name.casefold())
+    except OSError as exc:
+        raise ValueError(f"Could not list that folder: {exc}") from exc
+    for child in entries:
+        if child.name.startswith(".") or child.name in SKIP_DIRS or child.is_symlink():
+            continue
+        try:
+            if not child.is_dir():
+                continue
+            resolved = child.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if not _inside_roots(resolved, allowed_roots):
+            continue
+        children.append({"name": child.name, "path": str(resolved)})
+        if len(children) >= MAX_BROWSE_ENTRIES:
+            break
+    parent = target.parent if _inside_roots(target.parent, allowed_roots) else None
+    return {
+        "path": str(target),
+        "parent": str(parent) if parent else None,
+        "children": children,
+        "truncated": len(children) >= MAX_BROWSE_ENTRIES,
+    }
+
+
+def _git_metadata(root: Path) -> dict[str, str] | None:
+    """Read branch and short commit without running repository code."""
+    git = shutil.which("git")
+    if not git:
+        return None
+    info: dict[str, str] = {}
+    commands = {
+        "branch": ["rev-parse", "--abbrev-ref", "HEAD"],
+        "commit": ["rev-parse", "--short", "HEAD"],
+    }
+    for key, args in commands.items():
+        try:
+            completed = run_bounded(
+                [git, *args],
+                cwd=root,
+                timeout=5,
+                max_output_bytes=2_000,
+            )
+        except (TimeoutExpired, OSError):
+            continue
+        if completed.returncode == 0:
+            value = completed.stdout.strip().splitlines()
+            if value and value[0]:
+                info[key] = value[0][:120]
+    return info or None
+
+
+def _count_python_files(root: Path, paths: list[str]) -> tuple[int, bool]:
+    total = 0
+    for raw in paths:
+        try:
+            start = (root / raw).resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if not _inside_roots(start, (root,)) or not start.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(start):
+            dirnames[:] = [
+                name
+                for name in dirnames
+                if name not in SKIP_DIRS and not (Path(dirpath) / name).is_symlink()
+            ]
+            for name in filenames:
+                if name.endswith(".py"):
+                    total += 1
+                    if total >= MAX_PREVIEW_FILES:
+                        return total, True
+    return total, False
+
+
+def preview_local_path(
+    value: object,
+    allowed_roots: list[Path] | tuple[Path, ...],
+    base: Path | None = None,
+) -> dict[str, Any]:
+    """Read safe, bounded facts from a local repository before switching to it."""
+    target = resolve_local_path(value, allowed_roots, base)
+    cfg = load(target)
+    source, source_truncated = _count_python_files(target, cfg.source_paths)
+    tests, tests_truncated = _count_python_files(target, cfg.test_paths)
+    policy_file = target / ".codeproof.yml"
+    return {
+        "kind": "local",
+        "name": target.name,
+        "path": str(target),
+        "git": _git_metadata(target),
+        "policy": {
+            "version": cfg.version,
+            "fail_under": cfg.fail_under,
+            "severity_gate": cfg.severity_gate,
+            "cache_enabled": cfg.cache_enabled,
+            "required_tools": list(cfg.required_tools),
+            "enabled_checks": sorted(
+                name for name, check in cfg.checks.items() if check.enabled
+            ),
+        },
+        "files": {
+            "source": source,
+            "tests": tests,
+            "truncated": source_truncated or tests_truncated,
+        },
+        "policy_file": str(policy_file) if policy_file.is_file() else None,
+    }
+
+
+def preview_github_url(value: object, clone_root: Path) -> dict[str, Any]:
+    """Parse a GitHub link into a preview; this does not contact the network."""
+    spec = parse_github_url(value)
+    return {
+        "kind": "github",
+        "name": f"{spec.owner}/{spec.repo}",
+        "branch": spec.branch,
+        "clone_url": spec.clone_url,
+        "destination": str(clone_root / spec.destination_name),
+        "requires_network": True,
+    }
 
 
 def clone_github_repository(value: object, clone_root: Path) -> GitHubClone:
@@ -177,6 +330,15 @@ def clone_github_repository(value: object, clone_root: Path) -> GitHubClone:
     output = (completed.stderr or completed.stdout).strip()[-MAX_CLONE_OUTPUT:]
     if completed.returncode != 0:
         shutil.rmtree(destination, ignore_errors=True)
+        lowered = output.lower()
+        if "not found" in lowered or "could not read username" in lowered:
+            raise ValueError(
+                "GitHub repository not found or private. Check the URL; CodeProof cannot supply credentials."
+            )
+        if "could not resolve host" in lowered or "timed out" in lowered:
+            raise ValueError(
+                "Could not reach GitHub. Check the network, then try again."
+            )
         raise ValueError(output or "Git clone failed")
     if not destination.is_dir() or not (destination / ".git").exists():
         shutil.rmtree(destination, ignore_errors=True)

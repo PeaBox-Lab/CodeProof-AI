@@ -38,6 +38,30 @@ base64 text and are never executed.
 when it is invalid or changed. Verification never runs checks, extracts files,
 executes repository code or accesses the network.
 
+## In the workspace (Web and Desktop)
+
+The **Scan history** page has an **Evidence bundles** panel in both launch modes.
+Choose a completed run, enter a name, optionally add a description and
+`ROLE:PATH` artifact lines (one per line), then select **Create bundle**. The
+bundle is stored as `.codeproof/bundles/<name>.json`. The same panel lists saved
+bundles (up to 50), shows checksum/artifact/report metadata, and offers
+**Inspect**, **Verify** and **Download JSON**. Use **Replace** only when you
+intentionally want a new snapshot under an existing name.
+
+Web and Desktop use the same loopback API and the same bundle engine as the CLI:
+
+- `GET /api/bundles` lists bounded metadata; `GET /api/bundles/<name>` inspects
+  one bundle and `GET /api/bundles/<name>/download` returns the bounded JSON as
+  an attachment.
+- `POST /api/bundles` creates a bundle and `POST /api/bundles/verify` rechecks
+  checksums. Both mutations require the per-session token, permitted Host and
+  matching Origin when present.
+- Names, descriptions, artifact lines, list length, bundle size and artifact
+  paths are bounded. Paths remain relative to the repository and symlinks are
+  rejected. A changed bundle is listed as unverified instead of crashing the UI.
+- A verified status still means only "these bytes match the recorded checksums".
+  It is not a signature, identity proof or guarantee about the scanned code.
+
 ## JSON contract (schema 1.0)
 
 ```json

@@ -149,6 +149,41 @@ def test_export_compare_and_annotate_cli(tmp_path):
     assert "Annotations: 1" in summary.read_text()
 
 
+def test_serve_and_desktop_expose_retention_option():
+    serve = runner.invoke(app, ["serve", "--help"])
+    assert serve.exit_code == 0, serve.output
+    assert "--retention" in serve.output
+    desktop = runner.invoke(app, ["desktop", "--help"])
+    assert desktop.exit_code == 0, desktop.output
+    assert "--retention" in desktop.output
+
+
+def test_compare_reports_execution_conditions_in_cli(tmp_path):
+    before = sample_report(tmp_path, score=80, message="old")
+    after = sample_report(tmp_path, score=80, message="old")
+    before.execution_context = {"python_version": "3.11.0", "platform": "Linux x86_64"}
+    after.execution_context = {"python_version": "3.12.0", "platform": "Windows AMD64"}
+    after.tool_versions = {"ruff": "ruff 0.9.0"}
+    before_path = tmp_path / "before.json"
+    after_path = tmp_path / "after.json"
+    before_path.write_text(before.model_dump_json())
+    after_path.write_text(after.model_dump_json())
+
+    compared = runner.invoke(app, ["compare", str(before_path), str(after_path)])
+    assert compared.exit_code == 0
+    assert "Python or platform conditions differ" in compared.output
+    assert "Checker versions differ" in compared.output
+
+    machine = runner.invoke(
+        app, ["compare", str(before_path), str(after_path), "--json"]
+    )
+    assert machine.exit_code == 0
+    payload = json.loads(machine.output)
+    assert payload["environment_changed"] is True
+    assert payload["tool_versions_changed"] is True
+    assert payload["score_delta"] == 0
+
+
 def test_lockfile_manifests_and_audit_evidence(monkeypatch, tmp_path):
     (tmp_path / "poetry.lock").write_text(
         '[[package]]\nname = "demo"\nversion = "1.2.3"\n'

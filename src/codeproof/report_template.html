@@ -24,7 +24,7 @@
 <div class="toolbar" id="toolbar" hidden><div class="filters" role="group" aria-label="Filter checks by status"><button class="filter" data-filter="all" aria-pressed="true">All checks</button><button class="filter" data-filter="passed" aria-pressed="false">Passed</button><button class="filter" data-filter="attention" aria-pressed="false">Needs attention</button><button class="filter" data-filter="unavailable" aria-pressed="false">Unavailable</button></div><input class="search" type="search" id="search" aria-label="Search checks and findings" placeholder="Search checks or findings…"></div>
 <div id="checks">@@cards@@</div><p class="empty" id="empty" hidden>No matching checks. Try another search or filter.</p><p class="results-count" id="count" aria-live="polite"></p></section>
 <section id="comparison-section" class="comparison-body" hidden><div class="section-head"><div><h2>Baseline comparison</h2><p>Embedded in this file; no network or external assets required.</p></div></div><div id="comparison-content"></div></section>
-<aside class="note"><h3>Understanding this report</h3><ul>@@limitations@@</ul><p class="target muted">Scanned: @@target@@</p></aside>
+<aside class="note"><h3>Understanding this report</h3><ul>@@limitations@@</ul><p class="execution muted">@@execution@@</p><p class="target muted">Scanned: @@target@@</p></aside>
 <footer class="foot"><span>CodeProof AI · Deterministic checks, transparent evidence.</span><span>Generated <time>@@generated@@</time></span></footer>
 </main>
 <script type="application/json" id="codeproof-data">@@data@@</script>
@@ -62,6 +62,9 @@
     document.getElementById('comparison-content').innerHTML =
       '<div class="comparison-metrics">' + summary.map(([label, value]) => '<div><strong>' + String(value) + '</strong><span>' + label + '</span></div>').join('') + '</div>' +
       (data.comparison.configuration_changed ? '<p class="notice">Policy differs; scores may not be comparable.</p>' : '') +
+      (data.comparison.rules_changed ? '<p class="notice">Rule or policy digests differ; findings may not be directly comparable.</p>' : '') +
+      (data.comparison.tool_versions_changed ? '<p class="notice">Checker versions differ; tool behaviour may have changed.</p>' : '') +
+      (data.comparison.environment_changed ? '<p class="notice">Python or platform conditions differ; treat score changes as indicative only.</p>' : '') +
       groups.map(([label, items]) => '<h3>' + label + ' (' + items.length + ')</h3>' + (items.length ? '<ul>' + items.slice(0, 100).map(item => '<li>' + entry(item) + '</li>').join('') + '</ul>' : '<p class="muted">None.</p>')).join('') +
       '<p class="muted">Matched by ' + data.comparison.identity_method + '. Full evidence remains in both reports.</p>';
   };

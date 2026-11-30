@@ -6,14 +6,16 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pytest
+import yaml
 
-from codeproof.config import CheckConfig, Config
+from codeproof.config import DEFAULT, CheckConfig, Config
 from codeproof.core import scan
 from codeproof.models import CheckResult, Finding, ScanReport, Status
 from codeproof.process import BoundedRun
 from codeproof.reporting import sarif, write
 from codeproof.repositories import GitHubClone, GitHubSpec
 from codeproof.workspace import (
+    AggregateRequest,
     CommandRequest,
     ScanRequest,
     Workspace,
@@ -98,6 +100,28 @@ def test_history_retention(root):
     with workspace.connect() as db:
         assert db.execute("SELECT count(*) FROM runs").fetchone()[0] == 50
     assert len(workspace.history()) == 50
+
+
+def test_configured_retention_and_immediate_pruning(root):
+    workspace = Workspace(root, retention=5)
+    assert workspace.metadata()["retention"] == 5
+    assert workspace.metadata()["retention_max"] == 500
+    with workspace.connect() as db:
+        db.executemany(
+            "INSERT INTO runs(id,created,status,profile) VALUES(?,?,?,?)",
+            [(str(i), f"2000-{i:03}", "error", "quick") for i in range(60)],
+        )
+    result = workspace.set_retention(3)
+    assert result == {"retention": 3, "pruned": 57}
+    assert len(workspace.history()) == 3
+    with workspace.connect() as db:
+        assert db.execute("SELECT count(*) FROM runs").fetchone()[0] == 3
+    workspace.start(ScanRequest(profile="quick"))
+    wait_for(workspace)
+    assert len(workspace.history()) == 3
+    for invalid in (0, 501, -1, True, 1.5, "3"):
+        with pytest.raises(ValueError, match="retention must be between"):
+            workspace.set_retention(invalid)
 
 
 def test_execution_and_network_opt_ins(tmp_path):
@@ -238,6 +262,172 @@ def test_http_insights_endpoint(api_server):
     assert payload["schema_version"] == "1.0"
     assert payload["insights"][0]["citations"]
     assert call(base, "/api/insights?run=missing")[0] == 404
+
+
+def test_http_retention_is_token_origin_guarded_and_bounded(api_server):
+    workspace, base = api_server
+    with workspace.connect() as db:
+        db.executemany(
+            "INSERT INTO runs(id,created,status,profile) VALUES(?,?,?,?)",
+            [(str(i), f"2000-{i:03}", "error", "quick") for i in range(10)],
+        )
+    payload = {"retention": 3}
+    headers = {"X-CodeProof-Token": workspace.token}
+    assert call(base, "/api/retention", payload)[0] == 403
+    assert (
+        call(
+            base,
+            "/api/retention",
+            payload,
+            {"X-CodeProof-Token": workspace.token, "Origin": "https://attacker.test"},
+        )[0]
+        == 403
+    )
+    for invalid in (0, 501, -1, 1.5, "3", True, {"retention": 3, "extra": 1}):
+        status, data, _ = call(base, "/api/retention", invalid, headers)
+        assert status == 400, (invalid, data)
+    status, data, _ = call(base, "/api/retention", payload, headers)
+    assert status == 200
+    assert json.loads(data) == {"retention": 3, "pruned": 7}
+    assert json.loads(call(base, "/api/workspace")[1])["retention"] == 3
+    with workspace.connect() as db:
+        assert db.execute("SELECT count(*) FROM runs").fetchone()[0] == 3
+
+
+def test_http_bundles_are_token_guarded_and_checksum_checked(api_server):
+    workspace, base = api_server
+    status, data, _ = call(
+        base, "/api/scan", {"profile": "quick"}, {"X-CodeProof-Token": workspace.token}
+    )
+    assert status == 202
+    run = json.loads(data)["id"]
+    wait_for(workspace)
+    assert json.loads(call(base, "/api/bundles")[1]) == []
+
+    payload = {
+        "run": run,
+        "name": "review",
+        "description": "Release evidence",
+        "artifacts": ["policy:.codeproof.yml"],
+    }
+    headers = {"X-CodeProof-Token": workspace.token}
+    assert call(base, "/api/bundles", payload)[0] == 403
+    assert (
+        call(
+            base,
+            "/api/bundles",
+            payload,
+            {"X-CodeProof-Token": workspace.token, "Origin": "https://attacker.test"},
+        )[0]
+        == 403
+    )
+    invalid = (
+        {**payload, "name": "../evil"},
+        {**payload, "name": "bad name"},
+        {**payload, "artifacts": ["../secret"]},
+        {**payload, "artifacts": ["x"] * 21},
+        {**payload, "artifacts": ["x" * 301]},
+        {**payload, "extra": 1},
+    )
+    for request in invalid:
+        status, data, _ = call(base, "/api/bundles", request, headers)
+        assert status == 400, (request, data)
+
+    status, data, _ = call(base, "/api/bundles", payload, headers)
+    assert status == 200
+    metadata = json.loads(data)
+    assert metadata["name"] == "review"
+    assert metadata["verified"] is True
+    assert metadata["artifacts"][0]["path"] == ".codeproof.yml"
+    assert metadata["report"]["score"] == 100
+    assert metadata["signature"] == "none; checksum integrity only"
+    assert call(base, "/api/bundles", payload, headers)[0] == 400
+
+    assert len(json.loads(call(base, "/api/bundles")[1])) == 1
+    status, data, _ = call(base, "/api/bundles/review")
+    assert status == 200 and json.loads(data)["name"] == "review"
+    status, data, asset_headers = call(base, "/api/bundles/review/download")
+    assert status == 200
+    assert "attachment" in asset_headers["Content-Disposition"]
+    assert json.loads(data)["kind"] == "codeproof-evidence-bundle"
+
+    status, data, _ = call(base, "/api/bundles/verify", {"name": "review"}, headers)
+    assert status == 200 and json.loads(data)["verified"] is True
+    assert call(base, "/api/bundles/verify", {"name": "../evil"}, headers)[0] == 400
+    assert call(base, "/api/bundles/verify", {"name": "review"})[0] == 403
+
+    path = workspace.root / ".codeproof" / "bundles" / "review.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["description"] = "tampered"
+    path.write_text(json.dumps(document, indent=2), encoding="utf-8")
+    status, data, _ = call(base, "/api/bundles/verify", {"name": "review"}, headers)
+    assert status == 400 and b"checksum" in data
+    assert call(base, "/api/bundles/review")[0] == 400
+    records = json.loads(call(base, "/api/bundles")[1])
+    assert records[0]["verified"] is False
+    assert records[0]["error"]
+
+
+def test_http_compare_surfaces_execution_condition_notices(api_server):
+    workspace, base = api_server
+    before = ScanReport(
+        project="comparison",
+        target=str(workspace.root),
+        generated_at="2026-01-01T00:00:00+00:00",
+        codeproof_version="test",
+        score=80,
+        grade="B",
+        policy_passed=True,
+        fail_under=70,
+        results=[],
+        execution_context={
+            "python_version": "3.11.0",
+            "platform": "Linux x86_64",
+            "rule_digests": {"policy": "abcdef12"},
+        },
+    )
+    after = before.model_copy(
+        update={
+            "generated_at": "2026-02-01T00:00:00+00:00",
+            "execution_context": {
+                "python_version": "3.12.0",
+                "platform": "Windows AMD64",
+                "rule_digests": {"policy": "12345678"},
+            },
+            "tool_versions": {"ruff": "ruff 0.9.0"},
+        }
+    )
+    timestamp_only = before.model_copy(
+        update={"generated_at": "2026-03-01T00:00:00+00:00"}
+    )
+    with workspace.connect() as db:
+        db.executemany(
+            "INSERT INTO runs(id,created,status,profile,report,score,passed,findings) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            [
+                (id_, "9999", "complete", "quality", report.model_dump_json(), 80, 1, 0)
+                for id_, report in (
+                    ("before", before),
+                    ("after", after),
+                    ("timestamp", timestamp_only),
+                )
+            ],
+        )
+
+    status, data, _ = call(base, "/api/compare?baseline=before&current=after")
+    assert status == 200
+    payload = json.loads(data)
+    assert payload["environment_changed"] is True
+    assert payload["rules_changed"] is True
+    assert payload["tool_versions_changed"] is True
+    assert "before" not in payload and "after" not in payload
+
+    status, data, _ = call(base, "/api/compare?baseline=before&current=timestamp")
+    assert status == 200
+    unchanged = json.loads(data)
+    assert not unchanged["environment_changed"]
+    assert not unchanged["rules_changed"]
+    assert not unchanged["tool_versions_changed"]
 
 
 def test_sarif_locations_rules_and_all_compatibility(tmp_path):
@@ -540,3 +730,204 @@ def test_http_repository_endpoints_require_token_consent_and_valid_paths(api_ser
         )[0]
         == 400
     )
+
+
+def test_http_browse_and_preview_endpoints(api_server):
+    workspace, base = api_server
+    headers = {"X-CodeProof-Token": workspace.token}
+    child = switchable_repo(workspace.root / "preview-child", "child")
+
+    assert call(base, "/api/repository/browse", {"path": str(workspace.root)})[0] == 403
+    assert (
+        call(
+            base,
+            "/api/repository/browse",
+            {"path": str(workspace.root)},
+            {**headers, "Origin": "https://attacker.test"},
+        )[0]
+        == 403
+    )
+    assert (
+        call(
+            base,
+            "/api/repository/browse",
+            {"path": str(workspace.root), "extra": 1},
+            headers,
+        )[0]
+        == 400
+    )
+    status, data, _ = call(
+        base, "/api/repository/browse", {"path": str(workspace.root)}, headers
+    )
+    assert status == 200
+    payload = json.loads(data)
+    assert payload["path"] == str(workspace.root.resolve())
+    assert any(item["name"] == "preview-child" for item in payload["children"])
+
+    status, data, _ = call(
+        base, "/api/repository/preview", {"kind": "local", "path": str(child)}, headers
+    )
+    assert status == 200
+    payload = json.loads(data)
+    assert payload["name"] == "preview-child"
+    assert payload["policy"]["fail_under"] == 70
+    assert payload["files"]["source"] == 1
+
+    status, data, _ = call(
+        base,
+        "/api/repository/preview",
+        {"kind": "github", "url": "https://github.com/owner/repo/tree/main"},
+        headers,
+    )
+    assert status == 200
+    payload = json.loads(data)
+    assert payload["branch"] == "main"
+    assert payload["destination"].endswith("owner--repo-main")
+
+    assert call(base, "/api/repository/preview", {"kind": "github"}, headers)[0] == 400
+    assert (
+        call(base, "/api/repository/preview", {"kind": "local", "url": "x"}, headers)[0]
+        == 400
+    )
+    meta = json.loads(call(base, "/api/workspace")[1])
+    assert meta["repository"]["name"] == workspace.root.name
+
+
+def mono_repo(tmp_path):
+    root = tmp_path / "mono"
+    for name in ("api", "worker"):
+        project = root / "services" / name
+        project.mkdir(parents=True)
+        (project / "tests").mkdir()
+        config = DEFAULT.model_copy(deep=True)
+        for check in config.checks.values():
+            check.enabled = False
+        config.checks["syntax"] = CheckConfig(enabled=True, weight=100)
+        config.required_tools = []
+        config.source_paths = ["."]
+        config.test_paths = ["tests"]
+        config.fail_under = 100
+        (project / ".codeproof.yml").write_text(
+            yaml.safe_dump(config.model_dump(mode="json"), sort_keys=False),
+            encoding="utf-8",
+        )
+        (project / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (root / ".codeproof-workspace.yml").write_text(
+        """version: 1
+projects:
+  - name: api
+    path: services/api
+  - name: worker
+    path: services/worker
+""",
+        encoding="utf-8",
+    )
+    return root
+
+
+def wait_for_aggregate(workspace):
+    end = time.monotonic() + 5
+    while workspace.active_aggregate and time.monotonic() < end:
+        time.sleep(0.01)
+    assert not workspace.active_aggregate
+
+
+@pytest.fixture
+def mono_server(tmp_path):
+    root = mono_repo(tmp_path)
+    workspace = Workspace(root)
+    server = make_server(workspace, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield workspace, f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+def test_http_projects_and_aggregate_use_same_engine_and_guards(mono_server):
+    workspace, base = mono_server
+    assert call(base, "/api/projects", headers={"Host": "attacker.test"})[0] == 403
+    status, data, _ = call(base, "/api/projects")
+    assert status == 200
+    overview = json.loads(data)
+    assert overview["source"] == "manifest"
+    assert [item["name"] for item in overview["projects"]] == ["api", "worker"]
+    assert all(
+        not item["execution"] and not item["network"] for item in overview["projects"]
+    )
+
+    payload = {"projects": ["api"], "jobs": 1}
+    headers = {"X-CodeProof-Token": workspace.token}
+    assert call(base, "/api/aggregate", payload)[0] == 403
+    assert (
+        call(
+            base,
+            "/api/aggregate",
+            payload,
+            {**headers, "Origin": "https://attacker.test"},
+        )[0]
+        == 403
+    )
+    for invalid in (
+        {"projects": ["missing"]},
+        {"projects": ["api", "api"]},
+        {**payload, "jobs": 9},
+        {**payload, "extra": 1},
+        {"projects": ["x" * 65]},
+    ):
+        status, data, _ = call(base, "/api/aggregate", invalid, headers)
+        assert status == 400, (invalid, data)
+
+    status, data, _ = call(base, "/api/aggregate", payload, headers)
+    assert status == 202 and json.loads(data)["id"]
+    wait_for_aggregate(workspace)
+    status, data, _ = call(base, "/api/aggregate")
+    assert status == 200
+    job = json.loads(data)
+    assert job["status"] == "complete"
+    assert job["report"]["policy_passed"] is True
+    assert [item["name"] for item in job["report"]["projects"]] == ["api"]
+    assert job["formats"] == ["json", "markdown", "html"]
+
+    for fmt in ("json", "markdown", "html"):
+        status, data, asset_headers = call(
+            base, f"/api/aggregate/download?format={fmt}"
+        )
+        assert status == 200 and data
+        assert "codeproof-workspace-report" in asset_headers["Content-Disposition"]
+    assert call(base, "/api/aggregate/download?format=exe")[0] == 400
+
+    restored = Workspace(workspace.root)
+    assert restored.aggregate_status()["status"] == "complete"
+
+
+def test_aggregate_requires_consent_and_excludes_scan(tmp_path, monkeypatch):
+    root = mono_repo(tmp_path)
+    workspace = Workspace(root)
+    monkeypatch.setattr(
+        "codeproof.monorepo.capabilities", lambda cfg, base: (["pytest"], True, True)
+    )
+    with pytest.raises(ValueError, match="execute"):
+        workspace.start_aggregate(AggregateRequest())
+    with pytest.raises(ValueError, match="network"):
+        workspace.start_aggregate(AggregateRequest(allow_execution=True))
+
+    started, release = threading.Event(), threading.Event()
+
+    def slow(*args):
+        started.set()
+        release.wait(5)
+        raise ValueError("scan failed")
+
+    monkeypatch.setattr("codeproof.workspace.scan", slow)
+    workspace.start(
+        ScanRequest(profile="quick", allow_execution=True, allow_network=True)
+    )
+    assert started.wait(1)
+    with pytest.raises(RuntimeError, match="already running"):
+        workspace.start_aggregate(
+            AggregateRequest(allow_execution=True, allow_network=True)
+        )
+    release.set()
+    wait_for(workspace)

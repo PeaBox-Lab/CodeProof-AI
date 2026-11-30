@@ -65,6 +65,17 @@ def main() -> int:
         root = Path(directory)
         baseline = report(root, 90, 3, "warning")
         current = report(root, 80, 12, "error")
+        baseline.execution_context = {
+            "python_version": "3.11.0",
+            "platform": "Linux x86_64",
+            "rule_digests": {"policy": "abc12345"},
+        }
+        current.execution_context = {
+            "python_version": "3.12.0",
+            "platform": "Windows AMD64",
+            "rule_digests": {"policy": "def67890"},
+        }
+        current.tool_versions = {"ruff": "ruff 0.9.0"}
         old_path = root / "baseline.json"
         new_path = root / "current.json"
         old_path.write_text(baseline.model_dump_json(), encoding="utf-8")
@@ -87,6 +98,16 @@ def main() -> int:
         )
         if payload["comparison"]["changed"][0]["changes"]["line"]["after"] != 12:
             print("FAIL: embedded comparison did not detect the moved finding")
+            return 1
+        comparison = payload["comparison"]
+        if not all(
+            comparison[key]
+            for key in ("environment_changed", "rules_changed", "tool_versions_changed")
+        ):
+            print("FAIL: embedded comparison missed changed execution conditions")
+            return 1
+        if "Python or platform conditions differ" not in text:
+            print("FAIL: viewer does not surface execution-condition notices")
             return 1
         if payload.get("advice", {}).get("schema_version") != "1.0":
             print("FAIL: viewer has no versioned next-action plan")

@@ -7,6 +7,8 @@ from typer.testing import CliRunner
 
 from codeproof.changes import ChangeSet, git_changes, scope_report
 from codeproof.cli import app
+from codeproof.config import DEFAULT
+from codeproof.core import _execution_context
 from codeproof.models import CheckResult, Finding, ScanReport, Status
 from codeproof.process import BoundedRun
 from codeproof.reporting import compare_reports, finding_identity
@@ -124,6 +126,65 @@ def test_stable_identity_groups_moved_findings(tmp_path):
         "after": "error",
     }
     assert result["identity_method"] == "tool+rule+path+normalized-message"
+
+
+def test_comparison_detects_execution_condition_changes(tmp_path):
+    before = make_report(tmp_path)
+    after = make_report(tmp_path)
+    plain = compare_reports(before, after)
+    assert not plain["configuration_changed"]
+    assert not plain["source_revision_changed"]
+    assert not plain["tool_versions_changed"]
+    assert not plain["environment_changed"]
+    assert not plain["rules_changed"]
+
+    after.execution_context = {
+        "python_version": "3.12.0",
+        "platform": "Windows AMD64",
+        "rule_digests": {"policy": "abcdef12"},
+    }
+    after.tool_versions = {"ruff": "ruff 0.9.0"}
+    changed = compare_reports(before, after)
+    assert changed["score_delta"] == 0
+    assert changed["environment_changed"] is True
+    assert changed["rules_changed"] is True
+    assert changed["tool_versions_changed"] is True
+
+    same_conditions = make_report(tmp_path)
+    same_conditions.execution_context = dict(after.execution_context)
+    same_conditions.tool_versions = dict(after.tool_versions)
+    same_conditions.generated_at = "2026-02-02T00:00:00+00:00"
+    timestamp_only = compare_reports(same_conditions, after)
+    assert not timestamp_only["environment_changed"]
+    assert not timestamp_only["rules_changed"]
+    assert not timestamp_only["tool_versions_changed"]
+
+
+def test_execution_context_hashes_policy_and_local_rules(tmp_path):
+    cfg = DEFAULT.model_copy(deep=True)
+    rules = tmp_path / "rules.yml"
+    rules.write_text("rules: []\n", encoding="utf-8")
+    cfg.checks["semgrep"].config = "rules.yml"
+
+    first = _execution_context(tmp_path, cfg)
+    assert first["python_version"]
+    assert first["platform"]
+    assert len(first["rule_digests"]["policy"]) == 16
+    assert len(first["rule_digests"]["semgrep"]) == 16
+    assert str(tmp_path) not in json.dumps(first)
+
+    rules.write_text("rules: [changed]\n", encoding="utf-8")
+    second = _execution_context(tmp_path, cfg)
+    assert second["rule_digests"]["semgrep"] != first["rule_digests"]["semgrep"]
+
+    cfg.checks["semgrep"].config = "auto"
+    third = _execution_context(tmp_path, cfg)
+    assert third["rule_digests"]["semgrep"] != second["rule_digests"]["semgrep"]
+
+    cfg.checks["semgrep"].config = str(tmp_path.parent / "outside.yml")
+    fourth = _execution_context(tmp_path, cfg)
+    assert fourth["rule_digests"]["semgrep"] != first["rule_digests"]["semgrep"]
+    assert str(tmp_path.parent) not in json.dumps(fourth)
 
 
 def test_cli_changed_and_history_exports(tmp_path, monkeypatch):

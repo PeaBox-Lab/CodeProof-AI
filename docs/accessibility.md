@@ -1,4 +1,4 @@
-# Accessibility & localization (v0.7.0, updated v1.6.0)
+# Accessibility & localization (v0.7.0, updated v1.12 candidate)
 
 The local workspace is designed to be usable without a mouse, with assistive
 technology, in low-vision settings, and in English, Spanish or French. These
@@ -36,9 +36,16 @@ modal, and `showModal()` traps focus until they close.
 - The **Change repository** dialog labels the local path and GitHub URL fields,
   lists allowed roots in text, gates cloning behind an explicit network consent
   checkbox, and exposes local and remote status messages as alert/status live
-  regions. Desktop mode's **Browse** button appears only when the native folder
-  dialog is available.
-- The policy YAML and command output are focusable, labeled `<pre>` regions.
+  regions. Its metadata panel is a polite live region, so fetched repository facts
+  are announced when they arrive. **Browse** opens a keyboard-accessible folder
+  dialog in both Web and Desktop; each folder is a labeled button, the current
+  path is a status region, and progress/errors use live regions. Desktop adds a
+  **System picker** button when the native dialog is available.
+- The **History retention** number input has an explicit label and hint, and its
+  **Apply** button reports the result in a polite live region shared by Web and
+  Desktop. Invalid values are reported in the same region.
+- The **Projects** page labels each project checkbox by nesting it in its row label, shows policy source and capability badges as text, and keeps source/count and aggregation progress/results in polite live regions. Execution and network consent checkboxes appear only when the selected projects need them, and the aggregate button is described by the status region.
+- The policy YAML, command output, evidence payloads, bundle metadata, diff drafts and aggregate metadata are focusable, labeled `<pre>` regions.
 - The left navigation is its own bounded scroll region, so it no longer pushes
   content off-screen on short viewports; right-side tables and code blocks scroll
   horizontally inside their own panels.
@@ -74,8 +81,9 @@ verbatim for the same reason.
 ## Validation
 
 ```bash
-py -3.12 -m pytest -q tests/test_i18n.py
+py -3.12 -m pytest -q tests/test_i18n.py tests/test_a11y.py
 py -3.12 scripts/check_i18n.py
+py -3.12 scripts/check_a11y.py
 ```
 
 `check_i18n.py` runs in CI and verifies:
@@ -84,10 +92,26 @@ py -3.12 scripts/check_i18n.py
 - every `data-i18n`, `data-i18n-aria`, `data-i18n-placeholder` and static JS key
   exists in the catalog;
 - the skip link, live regions, locale selector, theme/contrast toggles, terminal
-  dialog and shortcut dialog are present;
-- reduced-motion, contrast, scrollable-sidebar and focus-visible CSS hooks are
-  present.
+  dialog, shortcut dialog, project list and aggregate controls are present;
+- reduced-motion, contrast, scrollable-sidebar, project-list and aggregate CSS
+  hooks are present.
 
-These are automated guards, not a formal WCAG 2.2 AA certification. Manual
-screen-reader testing is still recommended before publishing an accessibility
-claim for a specific environment.
+`check_a11y.py` is the formal static audit pass for this candidate. It runs in CI
+and fails on any finding across:
+
+- native dialog accessible names, referenced label ids, close buttons, focus
+  restoration and shortcut pauses in form fields;
+- labels for every static input/select/textarea and accessible names for every
+  static button, plus one `h1` with no skipped heading levels;
+- the skip link, `<main>` focus target, assertive error regions, polite live
+  regions and labeled focusable code/data regions;
+- focus-visible, screen-reader-only, reduced-motion, contrast-preference,
+  high-contrast and bounded scroll-region hooks;
+- WCAG contrast ratios for 12 foreground/background token pairs in all five
+  shipped palettes (light, dark, system dark, high contrast and prefers-more);
+- escaped dynamic project and aggregate metadata in the workspace templates.
+
+The current tree reports no findings. This is a formal automated source audit,
+not WCAG 2.2 AA certification or a substitute for manual testing with assistive
+technology. Run a browser/device/AT matrix before publishing a formal
+conformance claim for a specific environment.

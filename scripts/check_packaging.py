@@ -90,6 +90,15 @@ def main() -> int:
             if f"Version: {version}" not in metadata_text:
                 print(f"Wheel metadata does not declare version {version}")
                 return 1
+            if "License-Expression: Apache-2.0" not in metadata_text:
+                print("Wheel metadata does not declare License-Expression: Apache-2.0")
+                return 1
+            notice = f"{Path(metadata[0]).parent.name}/licenses/NOTICE"
+            if notice not in names or "Copyright 2026 Rajesh Kumar" not in archive.read(
+                notice
+            ).decode("utf-8"):
+                print("Wheel is missing the Apache-2.0 NOTICE attribution")
+                return 1
             entry_text = archive.read(entries[0]).decode("utf-8")
             normalized = re.sub(r"\s*=\s*", "=", entry_text)
             if (

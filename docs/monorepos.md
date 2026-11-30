@@ -56,6 +56,29 @@ codeproof aggregate . --format markdown     # json | markdown | html | all
 names. Exit codes are **0** aggregate pass, **1** aggregate fail, **2** invalid
 input.
 
+## In the Web/Desktop workspace
+
+The **Projects** page uses the same bounded engine as the CLI. Opening it calls
+read-only `GET /api/projects`, which reports the manifest or discovered source,
+each project's relative path, effective policy source, weight and the
+execution/network consent its enabled checks require. Discovery does not execute
+repository code.
+
+Select one or more projects, review the consent notices, then choose
+**Aggregate selected projects**. `POST /api/aggregate` requires the workspace
+token, a permitted Host and a matching Origin. It rejects unknown or duplicate
+names, more than 50 projects, more than eight workers and any selected project
+whose checks need execution or network access without the corresponding opt-in.
+Only one scan, repository change or aggregate job runs at a time; a conflicting
+request receives HTTP 409.
+
+Progress and results appear in polite live regions. The result panel shows the
+same score, threshold, per-project policy outcomes and limitations as the CLI
+report, with bounded, escaped metadata. Completed aggregations are restored from
+`.codeproof/reports/codeproof-workspace-report.json` after a workspace restart,
+and the JSON, Markdown and HTML downloads are served as attachments from
+`GET /api/aggregate/download`. Web and Desktop share this page and API.
+
 ## How aggregation works
 
 - Each project gets a normal `codeproof scan` with its own policy and limitations.
@@ -81,7 +104,8 @@ prefix.
 - Plugins named in a project policy are explicit opt-ins and run with the
   privileges of the CodeProof process.
 - The HTML summary is self-contained, but it is a summary: use the JSON report
-  for the full per-project evidence.
+  for the full per-project evidence. Workspace downloads cap aggregate documents
+  at 5 MB; use the CLI report files for larger aggregates.
 - A passing aggregate report means the configured checks passed in every
   selected project. It is not a correctness, security or compliance
   certification.

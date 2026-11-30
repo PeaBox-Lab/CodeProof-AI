@@ -31,6 +31,7 @@ from .discovery import generate, symbols
 from .evidence import BundleArtifact
 from .evidence import add_artifact as add_bundle_artifact
 from .evidence import create as create_bundle
+from .evidence import parse_artifact_spec as parse_bundle_artifact_spec
 from .evidence import provenance as bundle_provenance
 from .evidence import read as read_bundle
 from .evidence import to_json as bundle_to_json
@@ -45,7 +46,7 @@ from .policy_packs import provenance as pack_provenance
 from .policy_packs import read as read_policy_pack
 from .policy_packs import to_json as pack_to_json
 from .reporting import cell, compare_reports, markdown, report_from_json, write
-from .workspace import read_history
+from .workspace import DEFAULT_RETENTION, MAX_RETENTION, read_history
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -237,7 +238,9 @@ def doctor(
             }
         )
     if json_output:
-        console.print(json.dumps(rows, indent=2))
+        # Raw output matters: Rich wraps long executable paths and interprets
+        # bracketed install extras as markup, which breaks JSON consumers.
+        typer.echo(json.dumps(rows, indent=2))
         return
     table = Table("Tool", "Status", "Next step")
     for row in rows:
@@ -414,12 +417,10 @@ def pack_verify(
 
 def _artifact_spec(value: str) -> tuple[str, str]:
     """Parse ``ROLE:PATH``; when the role is omitted use ``evidence``."""
-    if ":" in value:
-        role, path = value.split(":", 1)
-        if not role or not path:
-            raise typer.BadParameter(f"Invalid artifact '{value}'; expected ROLE:PATH")
-        return role, path
-    return "evidence", value
+    try:
+        return parse_bundle_artifact_spec(value)
+    except ValueError as exc:
+        raise typer.BadParameter(f"Invalid artifact '{value}': {exc}") from exc
 
 
 @bundle_app.command("create")
@@ -1039,6 +1040,9 @@ def compare(
                     "score_delta": result["score_delta"],
                     "configuration_changed": result["configuration_changed"],
                     "source_revision_changed": result["source_revision_changed"],
+                    "tool_versions_changed": result["tool_versions_changed"],
+                    "rules_changed": result["rules_changed"],
+                    "environment_changed": result["environment_changed"],
                     "identity_method": result["identity_method"],
                     "added": added,
                     "resolved": resolved,
@@ -1057,6 +1061,16 @@ def compare(
     if result["source_revision_changed"]:
         console.print(
             "Source revisions differ; findings are matched by stable identity."
+        )
+    if result["rules_changed"]:
+        console.print(
+            "Rule or policy digests differ; findings may not be directly comparable."
+        )
+    if result["tool_versions_changed"]:
+        console.print("Checker versions differ; tool behaviour may have changed.")
+    if result["environment_changed"]:
+        console.print(
+            "Python or platform conditions differ; treat score changes as indicative only."
         )
     for label, entries in (
         ("New findings", added),
@@ -1424,13 +1438,26 @@ def serve(
             help="Folder used for GitHub clones (default: sibling 'codeproof-clones')"
         ),
     ] = None,
+    retention: Annotated[
+        int,
+        typer.Option(
+            min=1,
+            max=MAX_RETENTION,
+            help=f"Completed runs kept per repository (1-{MAX_RETENTION}, default: {DEFAULT_RETENTION})",
+        ),
+    ] = DEFAULT_RETENTION,
 ):
     """Open the local developer workspace with scan history and findings."""
     from .workspace import Workspace, make_server
 
     root = path.resolve()
     policy(root)
-    workspace = Workspace(root, allowed_roots=repo_root, clone_root=clones_dir)
+    workspace = Workspace(
+        root,
+        retention=retention,
+        allowed_roots=repo_root,
+        clone_root=clones_dir,
+    )
     try:
         server = make_server(workspace, host, port, allowed_host)
     except OSError as exc:
@@ -1465,6 +1492,14 @@ def desktop(
             help="Folder used for GitHub clones (default: sibling 'codeproof-clones')"
         ),
     ] = None,
+    retention: Annotated[
+        int,
+        typer.Option(
+            min=1,
+            max=MAX_RETENTION,
+            help=f"Completed runs kept per repository (1-{MAX_RETENTION}, default: {DEFAULT_RETENTION})",
+        ),
+    ] = DEFAULT_RETENTION,
 ):
     """Open the same workspace in a native desktop window (needs pywebview)."""
     from .desktop import launch as launch_desktop
@@ -1472,7 +1507,9 @@ def desktop(
     root = path.resolve()
     policy(root)
     try:
-        launch_desktop(root, host, port, allowed_host, repo_root, clones_dir)
+        launch_desktop(
+            root, host, port, allowed_host, repo_root, clones_dir, retention=retention
+        )
     except RuntimeError as exc:
         raise typer.BadParameter(str(exc)) from exc
     except OSError as exc:

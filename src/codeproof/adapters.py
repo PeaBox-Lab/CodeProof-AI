@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -49,43 +50,163 @@ def _rule(value: Any) -> str | None:
     return _text(value) or None
 
 
-def parse_findings(name: str, output: str) -> list[Finding]:
-    """Retain raw evidence if a tool emits text or an unfamiliar JSON schema."""
-    import re
+_MAX_TOOL_TEXT = 300
+_MAX_TOOL_PATH = 500
+_MAX_TOOL_CODE = 60
+_MAX_TOOL_DIAGNOSTICS = 200
+_MAX_SOURCE_LOCATION = 1_000_000
 
-    if name == "mypy":
-        findings = []
-        for match in re.finditer(
-            r"^(.+?):(\d+)(?::\d+)?:\s*(error|warning|note):\s*(.*?)(?:\s+\[([^\]]+)\])?$",
-            output,
-            re.MULTILINE,
-        ):
-            path, line, severity, message, code = match.groups()
+_MYPY_DIAGNOSTIC = re.compile(
+    r"^(?P<path>.+?):(?P<line>\d+)(?::(?P<column>\d+))?:\s*"
+    r"(?P<severity>error|warning|note):\s*(?P<message>.*?)"
+    r"(?:\s+\[(?P<code>[^\]]{1,60})\])?$",
+    re.MULTILINE,
+)
+_PYTEST_FAILURE = re.compile(r"^(?P<kind>FAILED|ERROR)\s+(.+?)(?:\s+-\s+(.*))?$")
+_PYTEST_LOCATION = re.compile(r"^(.+?):(\d+):\s*(.*)$")
+
+
+def _bounded_text(value: Any, limit: int = _MAX_TOOL_TEXT) -> str:
+    """Trim hostile tool text without changing its type or raising."""
+    return _text(value).strip()[:limit]
+
+
+def _location(value: Any) -> int | None:
+    """Accept a bounded, positive source line or column number."""
+    parsed = _line(value)
+    return (
+        parsed if parsed is not None and 1 <= parsed <= _MAX_SOURCE_LOCATION else None
+    )
+
+
+def _same_test_path(left: str | None, right: str | None) -> bool:
+    """Compare pytest node paths with short traceback paths across platforms."""
+    if not left or not right:
+        return False
+    first = left.replace("\\", "/").removeprefix("./").rstrip("/")
+    second = right.replace("\\", "/").removeprefix("./").rstrip("/")
+    return (
+        first == second or first.endswith("/" + second) or second.endswith("/" + first)
+    )
+
+
+def _parse_mypy(output: str) -> tuple[list[Finding], dict[str, Any]]:
+    """Parse mypy text while preserving the existing finding contract."""
+    findings: list[Finding] = []
+    diagnostics: list[dict[str, Any]] = []
+    for match in _MYPY_DIAGNOSTIC.finditer(output):
+        path, line, column, severity, message, code = match.groups()
+        source_line = _location(int(line))
+        if source_line is None:
+            continue
+        level = normalize_severity(severity)
+        clean_message = _bounded_text(message) or "diagnostic"
+        clean_path = _bounded_text(path, _MAX_TOOL_PATH) or None
+        clean_code = _bounded_text(code, _MAX_TOOL_CODE) if code else None
+        findings.append(
+            Finding(
+                level=level,
+                message=clean_message,
+                path=clean_path,
+                line=source_line,
+                rule=clean_code,
+            )
+        )
+        if len(diagnostics) >= _MAX_TOOL_DIAGNOSTICS:
+            continue
+        detail: dict[str, Any] = {
+            "path": clean_path,
+            "line": source_line,
+            "severity": severity.lower(),
+            "level": level,
+            "message": clean_message,
+        }
+        if column:
+            detail["column"] = _location(int(column))
+        if clean_code:
+            detail["code"] = clean_code
+        diagnostics.append(detail)
+    return findings, {"mypy_diagnostics": diagnostics} if diagnostics else {}
+
+
+def _parse_pytest(output: str) -> tuple[list[Finding], dict[str, Any]]:
+    """Parse pytest failures with node identity and short-traceback locations."""
+    findings: list[Finding] = []
+    failed: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    locations: list[dict[str, Any]] = []
+    used: set[int] = set()
+
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if len(locations) < _MAX_TOOL_DIAGNOSTICS:
+            location = _PYTEST_LOCATION.match(line)
+            if location:
+                location_path = _bounded_text(location.group(1), _MAX_TOOL_PATH)
+                location_line = _location(int(location.group(2)))
+                if location_path and location_line is not None:
+                    locations.append(
+                        {
+                            "path": location_path,
+                            "line": location_line,
+                            "reason": _bounded_text(location.group(3)),
+                        }
+                    )
+        failure = _PYTEST_FAILURE.match(line)
+        if not failure:
+            continue
+        kind, raw_node, raw_reason = failure.groups()
+        node = _bounded_text(raw_node, _MAX_TOOL_PATH)
+        if not node:
+            continue
+        path = _bounded_text(node.split("::", 1)[0], _MAX_TOOL_PATH) or None
+        reason = _bounded_text(raw_reason) or (
+            "test failed" if kind == "FAILED" else "setup error"
+        )
+        source_line = None
+        for index, candidate in enumerate(locations):
+            if index in used or (path and not _same_test_path(candidate["path"], path)):
+                continue
+            used.add(index)
+            source_line = candidate["line"]
+            break
+        detail = {
+            "nodeid": node,
+            "path": path,
+            "line": source_line,
+            "reason": reason,
+        }
+        if kind == "FAILED":
             findings.append(
                 Finding(
-                    level=normalize_severity(severity),
-                    message=message,
+                    level="error",
+                    message=reason,
                     path=path,
-                    line=int(line),
-                    rule=code,
+                    line=source_line,
+                    rule="pytest",
                 )
             )
-        return findings
+            if len(failed) < _MAX_TOOL_DIAGNOSTICS:
+                failed.append(detail)
+        elif len(errors) < _MAX_TOOL_DIAGNOSTICS:
+            errors.append(detail)
+
+    evidence: dict[str, Any] = {}
+    if failed:
+        evidence["pytest_failed_tests"] = failed
+    if errors:
+        evidence["pytest_error_tests"] = errors
+    return findings, evidence
+
+
+def parse_findings_with_evidence(
+    name: str, output: str
+) -> tuple[list[Finding], dict[str, Any]]:
+    """Return findings plus bounded, additive details for text-based tools."""
+    if name == "mypy":
+        return _parse_mypy(output)
     if name == "pytest":
-        findings = []
-        for line in output.splitlines():
-            failure = re.match(r"^FAILED\s+(.+?)(?:\s+-\s+(.*))?$", line.strip())
-            if failure:
-                node, reason = failure.groups()
-                findings.append(
-                    Finding(
-                        level="error",
-                        message=reason or "test failed",
-                        path=node.split("::")[0],
-                        rule="pytest",
-                    )
-                )
-        return findings
+        return _parse_pytest(output)
     try:
         data = json.loads(output)
         if name == "ruff" and isinstance(data, list):
@@ -104,7 +225,7 @@ def parse_findings(name: str, output: str) -> list[Finding]:
                         rule=_rule(entry.get("code")),
                     )
                 )
-            return parsed
+            return parsed, {}
         if name == "bandit" and isinstance(data, dict):
             parsed = []
             for item in _list(data.get("results")):
@@ -118,7 +239,7 @@ def parse_findings(name: str, output: str) -> list[Finding]:
                         rule=_rule(entry.get("test_id")),
                     )
                 )
-            return parsed
+            return parsed, {}
         if name == "semgrep" and isinstance(data, dict):
             parsed = []
             for item in _list(data.get("results")):
@@ -134,7 +255,7 @@ def parse_findings(name: str, output: str) -> list[Finding]:
                         rule=_rule(entry.get("check_id")),
                     )
                 )
-            return parsed
+            return parsed, {}
         if name == "pip-audit" and isinstance(data, dict):
             parsed = []
             for item in _list(data.get("dependencies")):
@@ -155,7 +276,7 @@ def parse_findings(name: str, output: str) -> list[Finding]:
                             path="requirements.txt",
                         )
                     )
-            return parsed
+            return parsed, {}
     except (
         ValueError,
         KeyError,
@@ -165,7 +286,12 @@ def parse_findings(name: str, output: str) -> list[Finding]:
         RecursionError,
     ):
         pass
-    return []
+    return [], {}
+
+
+def parse_findings(name: str, output: str) -> list[Finding]:
+    """Retain raw evidence if a tool emits text or an unfamiliar JSON schema."""
+    return parse_findings_with_evidence(name, output)[0]
 
 
 LOCKFILES = ("requirements.txt", "poetry.lock", "Pipfile.lock", "uv.lock")
@@ -260,6 +386,7 @@ def run(
             "pytest",
             *([x for x in tests if (root / x).exists()] or ["."]),
             "-q",
+            "--tb=line",
         ],
         "bandit": ["bandit", "-r", *src, "-f", "json", "-q"],
         "semgrep": [
@@ -323,18 +450,16 @@ def run(
             max_output_bytes=max_output_bytes,
             env={**os.environ, "NO_COLOR": "1"},
         )
-        findings = parse_findings(name, cp.stdout or "")
+        findings, detail = parse_findings_with_evidence(name, cp.stdout or "")
         if name == "pip-audit" and audit_evidence:
             for finding in findings:
                 finding.path = audit_evidence["manifest"]
-        evidence: dict[str, Any] = dict(audit_evidence)
+        evidence: dict[str, Any] = {**audit_evidence, **detail}
         if cp.truncated:
             evidence["output_truncated"] = True
         if name == "pytest":
-            import re as _re
-
-            passed_m = _re.search(r"(\d+)\s+passed", cp.stdout or "")
-            failed_m = _re.search(r"(\d+)\s+failed", cp.stdout or "")
+            passed_m = re.search(r"(\d+)\s+passed", cp.stdout or "")
+            failed_m = re.search(r"(\d+)\s+failed", cp.stdout or "")
             evidence = {
                 **evidence,
                 "tests_passed": int(passed_m.group(1)) if passed_m else 0,

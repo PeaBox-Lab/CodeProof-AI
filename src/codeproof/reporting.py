@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from .advice import actions_for
-from .models import Finding, ScanReport, Status
+from .models import Finding, ScanReport, Status, normalize_execution_context
 
 
 def cell(value):
@@ -29,6 +29,7 @@ def migrate_report(data: str | dict) -> dict:
         report.setdefault("blocking_findings", [])
         report.setdefault("source_revision", None)
         report.setdefault("tool_versions", {})
+        report.setdefault("execution_context", {})
         report.setdefault("policy", None)
         report.setdefault("policy_pack", None)
     elif version != "1.1":
@@ -85,6 +86,8 @@ def compare_reports(before: ScanReport, after: ScanReport) -> dict[str, Any]:
     not as a brand-new finding plus a resolved one.
     """
     old, new = _comparison_entries(before), _comparison_entries(after)
+    old_context = normalize_execution_context(before.execution_context)
+    new_context = normalize_execution_context(after.execution_context)
 
     def order(entry: dict[str, Any]):
         return (
@@ -124,6 +127,13 @@ def compare_reports(before: ScanReport, after: ScanReport) -> dict[str, Any]:
         "changed": changed,
         "configuration_changed": signature(before) != signature(after),
         "source_revision_changed": before.source_revision != after.source_revision,
+        "tool_versions_changed": before.tool_versions != after.tool_versions,
+        "environment_changed": (
+            old_context.get("python_version") != new_context.get("python_version")
+            or old_context.get("platform") != new_context.get("platform")
+        ),
+        "rules_changed": old_context.get("rule_digests")
+        != new_context.get("rule_digests"),
         "identity_method": "tool+rule+path+normalized-message",
         "before": before,
         "after": after,
@@ -174,13 +184,20 @@ def markdown(report: ScanReport):
             for finding in result.findings:
                 location = f"{finding.path or ''}{':' + str(finding.line) if finding.line else ''}"
                 text += f"\n- {cell(finding.rule or finding.level)} · {cell(location)}: {cell(finding.message)}"
+    context = normalize_execution_context(report.execution_context)
     provenance = ""
-    if report.source_revision or report.tool_versions:
+    if report.source_revision or report.tool_versions or context:
         provenance = "\n\n## Provenance\n"
         if report.source_revision:
             provenance += f"- Source revision: `{report.source_revision}`\n"
         for name, version in report.tool_versions.items():
             provenance += f"- {name}: {cell(version)}\n"
+        if context.get("python_version"):
+            provenance += f"- Python: {cell(context['python_version'])}\n"
+        if context.get("platform"):
+            provenance += f"- Platform: {cell(context['platform'])}\n"
+        for name, digest in sorted(context.get("rule_digests", {}).items()):
+            provenance += f"- {cell(name)} rule digest: `{cell(digest)}`\n"
     return (
         text
         + provenance
@@ -253,6 +270,14 @@ def html(report: ScanReport, baseline: ScanReport | None = None):
         Path(__file__).with_name("report_template.html").read_text(encoding="utf-8")
     )
     passed = sum(result.status == Status.passed for result in report.results)
+    context = normalize_execution_context(report.execution_context)
+    execution_bits = []
+    if context.get("python_version"):
+        execution_bits.append(f"Python {context['python_version']}")
+    if context.get("platform"):
+        execution_bits.append(context["platform"])
+    if context.get("rule_digests"):
+        execution_bits.append(f"{len(context['rule_digests'])} rule digest(s)")
     attention = sum(
         result.status in (Status.failed, Status.error)
         or (result.required and result.status != Status.passed)
@@ -279,6 +304,9 @@ def html(report: ScanReport, baseline: ScanReport | None = None):
         "cards": "".join(cards),
         "limitations": "".join(
             f"<li>{escape(item)}</li>" for item in report.limitations
+        ),
+        "execution": (
+            "Execution: " + escape(" · ".join(execution_bits)) if execution_bits else ""
         ),
         "version": escape(report.codeproof_version),
     }

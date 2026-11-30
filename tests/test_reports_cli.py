@@ -74,6 +74,37 @@ def test_init_force_can_replace_invalid_policy(tmp_path):
     assert "syntax" in runner.invoke(app, ["doctor"]).output
 
 
+def test_doctor_json_is_parseable_and_preserves_install_extras(monkeypatch):
+    long_path = "C:\\tools\\" + "very-long-" * 18 + "ruff.exe"
+    monkeypatch.setattr(
+        "codeproof.cli.shutil.which",
+        lambda name: long_path if name == "ruff" else None,
+    )
+
+    result = runner.invoke(app, ["doctor", "--json"])
+    assert result.exit_code == 0
+    rows = json.loads(result.output)
+    assert isinstance(rows, list)
+    assert f'"path": {json.dumps(long_path)}' in result.output
+
+    by_tool = {row["tool"]: row for row in rows}
+    assert set(by_tool["ruff"]) == {
+        "tool",
+        "purpose",
+        "available",
+        "path",
+        "install",
+    }
+    assert by_tool["ruff"]["available"] is True
+    assert by_tool["ruff"]["path"] == long_path
+    assert by_tool["ruff"]["install"] is None
+    assert by_tool["semgrep"]["install"] == "pip install 'codeproof-ai[checkers]'"
+    assert by_tool["pip-audit"]["install"] == "pip install 'codeproof-ai[audit]'"
+    assert by_tool["syntax"]["available"] is True
+    assert by_tool["syntax"]["path"] is None
+    assert by_tool["syntax"]["install"] is None
+
+
 def test_legacy_path_option(tmp_path):
     assert runner.invoke(app, ["init", "--path", str(tmp_path)]).exit_code == 0
     assert runner.invoke(app, ["inventory", "--path", str(tmp_path)]).exit_code == 0

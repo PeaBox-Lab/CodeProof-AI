@@ -11,7 +11,9 @@ from codeproof.evidence import (
     MAX_BUNDLE_BYTES,
     add_artifact,
     create,
+    is_valid_name,
     parse,
+    parse_artifact_spec,
     provenance,
     to_json,
 )
@@ -37,6 +39,30 @@ def sample_report() -> ScanReport:
 def write_report(path):
     path.write_text(sample_report().model_dump_json(indent=2), encoding="utf-8")
     return path
+
+
+def test_bundle_names_and_artifact_specs_are_bounded():
+    assert parse_artifact_spec("notes.txt") == ("evidence", "notes.txt")
+    assert parse_artifact_spec(" policy:.codeproof.yml ") == (
+        "policy",
+        ".codeproof.yml",
+    )
+    for value in (
+        "",
+        ":",
+        "role:",
+        ":path",
+        "role:path:extra",
+        "Role:path",
+        "x" * 301,
+        "artifact\npath",
+    ):
+        with pytest.raises(ValueError):
+            parse_artifact_spec(value)
+    assert is_valid_name("review_1")
+    assert not is_valid_name("../evil")
+    assert not is_valid_name("bad name")
+    assert not is_valid_name(7)
 
 
 def test_bundle_records_deterministic_checksums_and_detects_tampering(tmp_path):

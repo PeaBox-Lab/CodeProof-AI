@@ -44,6 +44,21 @@ def main() -> int:
         'id="contrast-toggle"': "high-contrast toggle",
         'id="terminal-dialog"': "local command terminal",
         'id="repo-dialog"': "repository switcher",
+        'id="folder-dialog"': "folder browser",
+        'id="repo-preview"': "repository metadata preview",
+        'id="repo-browse"': "always-visible folder browser button",
+        'id="retention-count"': "history retention control",
+        'id="retention-apply"': "history retention apply button",
+        'id="bundle-panel"': "evidence bundle panel",
+        'id="bundle-run"': "bundle run selector",
+        'id="bundle-create-btn"': "bundle create button",
+        'id="bundle-list"': "bundle list region",
+        'id="projects-refresh"': "monorepo project refresh button",
+        'id="project-list"': "monorepo project list region",
+        'id="aggregate-execution"': "aggregate execution consent",
+        'id="aggregate-network"': "aggregate network consent",
+        'id="aggregate-run"': "aggregate run button",
+        'id="aggregate-result"': "aggregate result region",
         'id="shortcuts-dialog"': "keyboard shortcut dialog",
         'aria-live="polite"': "polite live region",
         'role="alert"': "assertive error region",
@@ -53,6 +68,8 @@ def main() -> int:
     for token, label in required_html.items():
         if token not in html:
             problems.append(f"index.html is missing the {label} ({token})")
+    if 'hidden data-i18n="repo.browse"' in html:
+        problems.append("index.html hides the Browse button from Web mode")
 
     required_css = {
         "prefers-reduced-motion": "reduced-motion support",
@@ -61,6 +78,8 @@ def main() -> int:
         "overflow-y:auto": "scrollable sidebar",
         ".visually-hidden": "screen-reader-only utility",
         ":focus-visible": "visible keyboard focus",
+        ".project-list": "monorepo project list styling",
+        ".aggregate-controls": "aggregate control styling",
     }
     for token, label in required_css.items():
         if token not in css:
@@ -71,6 +90,16 @@ def main() -> int:
         "function applyI18n": "runtime translation application",
         "aria-busy": "busy state for dynamic regions",
         "function openModal": "focused dialog opening",
+        "function openFolderBrowser": "server-backed folder browser",
+        "function showPreview": "repository metadata preview",
+        "$('#retention-apply').onclick": "history retention control",
+        "$('#bundle-create-btn').onclick": "evidence bundle creation",
+        "async function loadBundles": "evidence bundle refresh",
+        "bundle.inspect": "evidence bundle inspection",
+        "async function loadProjects": "monorepo project refresh",
+        "async function loadAggregate": "aggregate refresh",
+        "data-project=": "project selection controls",
+        "aria.aggregateDetails": "aggregate metadata label",
         "data-i18n": "translation attribute handling",
     }
     for token, label in required_js.items():

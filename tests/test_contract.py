@@ -103,6 +103,7 @@ def test_report_schema_contract_and_migration():
         "blocking_findings",
         "source_revision",
         "tool_versions",
+        "execution_context",
         "policy",
     } <= set(migrated)
     assert report_from_json(data).schema_version == "1.1"
@@ -110,6 +111,26 @@ def test_report_schema_contract_and_migration():
     data["schema_version"] = "9.9"
     with pytest.raises(ValueError, match="Unsupported report schema"):
         report_from_json(data)
+
+
+def test_hostile_execution_context_is_bounded_and_escaped():
+    data = json.loads(report_with().model_dump_json())
+    data["execution_context"] = {
+        "python_version": "9" * 500,
+        "platform": "<script>alert(1)</script>",
+        "rule_digests": {
+            "ruff": "A" * 200,
+            "bad/name": "deadbeef",
+            "semgrep": "not-a-digest",
+        },
+    }
+    report = report_from_json(data)
+    context = report.execution_context
+    assert context["python_version"] == "9" * 120
+    assert context["platform"] == "<script>alert(1)</script>"
+    assert context["rule_digests"] == {"ruff": "a" * 64}
+    page = html(report)
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page
 
 
 def test_hostile_report_text_is_escaped_in_exports(tmp_path):
