@@ -50,9 +50,7 @@ def test_resolve_local_path_is_strict_and_bounded(tmp_path):
     other.mkdir()
     roots = (root,)
     assert repositories.resolve_local_path(str(other / ".." / "repo"), roots) == root
-    assert (
-        repositories.resolve_local_path("nested", roots, base=root) == nested
-    )
+    assert repositories.resolve_local_path("nested", roots, base=root) == nested
     with pytest.raises(ValueError, match="allowed root"):
         repositories.resolve_local_path("../other", roots, base=root)
     with pytest.raises(ValueError, match="does not exist"):

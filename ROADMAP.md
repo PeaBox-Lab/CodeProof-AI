@@ -126,7 +126,7 @@ Current release: **1.6.0 — Switchable local workspace** (validated local folde
 - GitHub cloning uses a parsed argv (no shell), explicit network consent, no credential prompt, a 180-second timeout and 8 KB output cap. After cloning, the scan dialog opens for the new repository.
 - Both new endpoints require the workspace token and matching Origin; repository changes are serialized against scans and local commands. Web and desktop expose identical controls and features.
 - Updated en/es/fr catalogs, accessibility hooks, launcher/CLI docs, compatibility contract and tests; CLI/GitHub Action/exit-code contracts are unchanged.
-- 174 passing tests; Ruff, mypy, `node --check`, viewer/i18n/packaging checks and YAML parsing pass.
+- 175 passing tests; Ruff, mypy, `node --check`, viewer/i18n/packaging checks and YAML parsing pass.
 
 ## Status notes
 

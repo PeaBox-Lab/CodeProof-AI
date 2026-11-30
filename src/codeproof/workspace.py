@@ -230,9 +230,7 @@ def run_advice_command(
         except OSError as exc:
             raise ValueError(str(exc)) from exc
         stdout, stderr = completed.stdout, completed.stderr
-        truncated = (
-            completed.truncated or len(stdout) + len(stderr) > MAX_COMMAND_CHARS
-        )
+        truncated = completed.truncated or len(stdout) + len(stderr) > MAX_COMMAND_CHARS
         return {
             "command": spec["command"],
             "cwd": str(cwd),
