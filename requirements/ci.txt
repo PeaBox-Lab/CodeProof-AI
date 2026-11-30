@@ -2,7 +2,7 @@
 # These are constraints, not a full transitive lock: pip still resolves transitive
 # packages with environment markers across Python 3.10-3.13.
 # Update cadence: weekly Dependabot PRs, plus a monthly manual range review.
-pip==25.0.1
+pip==26.3
 typer==0.28.0
 rich==14.3.4
 pydantic==2.14.3
