@@ -48,7 +48,7 @@ def test_monorepo_ui_is_accessible_and_localized():
         'id="aggregate-result"',
         'id="aggregate-execution"',
         'id="aggregate-network"',
-        'aria-describedby="aggregate-status"',
+        'aria-describedby="aggregate-status aggregate-disabled-hint"',
         'role="log"',
     ):
         assert token in html

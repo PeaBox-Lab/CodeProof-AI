@@ -34,6 +34,7 @@ CONTRAST_PAIRS = (
     ("error badge", "danger", "danger-soft", 4.5),
     ("success badge", "good", "good-soft", 4.5),
     ("warning badge", "warn", "warn-soft", 4.5),
+    ("info badge", "accent", "surface", 4.5),
 )
 
 

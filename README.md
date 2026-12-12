@@ -222,7 +222,7 @@ checks:
 ## GitHub Action
 
 ```yaml
-- uses: PeaBox-Lab/CodeProof-AI@v1.18.0
+- uses: PeaBox-Lab/CodeProof-AI@v1.19.0
   with:
     preset: balanced
     # policy-pack: .github/codeproof-policy.json  # optional; excludes preset

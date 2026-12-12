@@ -102,7 +102,7 @@ function commandWarnings(spec) {
   if (spec.execution) flags.push(['terminal.execution', 'May execute repository or package code']);
   if (spec.network) flags.push(['terminal.network', 'May use the network']);
   if (spec.install) flags.push(['terminal.install', 'May install packages']);
-  return flags.map(([key, label]) => `<span class="badge warn">${tr(key, label)}</span>`).join('');
+  return flags.map(([key, label]) => `<span class="badge warn ds-pill ds-pill--warn">${tr(key, label)}</span>`).join('');
 }
 
 const date = value => {
@@ -114,7 +114,16 @@ const date = value => {
 };
 const badge = value => {
   const key = STATUS_KEYS[value] || value;
-  return `<span class="badge ${escapeHTML(value)}">${tr(key, value)}</span>`;
+  const variant = ['passed', 'complete'].includes(value)
+    ? 'ds-pill--pass'
+    : ['failed', 'error', 'interrupted', 'block'].includes(value)
+      ? 'ds-pill--fail'
+      : value === 'running' || value === 'score'
+        ? 'ds-pill--warn'
+        : value === 'setup'
+          ? 'ds-pill--info'
+          : 'ds-pill--neutral';
+  return `<span class="badge ds-pill ${variant} ${escapeHTML(value)}">${tr(key, value)}</span>`;
 };
 
 function error(message) {
@@ -312,6 +321,9 @@ async function refresh() {
     $('#activity').hidden = !running;
     $('#new-scan').disabled = running;
     $('#hero-scan').disabled = running;
+    const runningHint = running ? t('activity.running', 'A scan is running. Results will appear here automatically.') : '';
+    $('#new-scan').title = runningHint;
+    $('#hero-scan').title = runningHint;
     $('#run-count').textContent = state.runs.length;
     let selected = state.runs.find(run => run.id === state.selected);
     if (!selected) {
@@ -373,7 +385,8 @@ function renderOverview() {
       '⚑',
     ],
   ];
-  $('#metrics').innerHTML = values.map(([label, value, foot, icon]) => `<div class="metric"><div class="metric-top"><span>${escapeHTML(label)}</span><span class="metric-icon" aria-hidden="true">${icon}</span></div><div class="metric-value">${value}</div><div class="metric-foot">${escapeHTML(foot)}</div></div>`).join('');
+  $('#page-overview').classList.toggle('has-report', Boolean(report));
+  $('#metrics').innerHTML = values.map(([label, value, foot, icon], index) => `<div class="metric ds-stat${index === 0 || index === 3 ? ' ds-stat--verdict' : ''}"><div class="metric-top"><span>${escapeHTML(label)}</span><span class="metric-icon" aria-hidden="true">${icon}</span></div><div class="metric-value">${value}</div><div class="metric-foot">${escapeHTML(foot)}</div></div>`).join('');
   renderTrend();
   $('#tool-preview').innerHTML = state.meta.tools.filter(tool => ['ruff', 'mypy', 'pytest'].includes(tool.id)).map(tool => `<div class="tool-row"><span class="tool-letter">${escapeHTML(tool.id[0].toUpperCase())}</span><strong>${escapeHTML(tool.id)}</strong><span class="tool-status ${tool.available ? 'good' : 'warn'}">${tr(tool.available ? 'tool.available' : 'tool.notInstalled', tool.available ? '● Available' : '○ Not installed')}</span></div>`).join('');
   const profile = state.meta.profiles[state.runs.find(run => run.id === state.selected)?.profile]?.label || 'Scan';
@@ -381,25 +394,27 @@ function renderOverview() {
   $('#exports').innerHTML = report ? ['json', 'html', 'markdown', 'sarif'].map(format => `<a href="/api/runs/${state.selected}/${format}">${format.toUpperCase()} ↓</a>`).join('') : '';
   $('#check-results').innerHTML = report
     ? report.results.map((check, index) => `<div class="check-row"><span class="check-name">${escapeHTML(check.name)}</span>${badge(check.status)}<span class="check-summary">${escapeHTML(check.summary)}</span><span class="check-required">${tr(check.required ? 'check.required' : 'check.optional', check.required ? 'Required' : 'Optional')} · ${Number(check.duration_seconds || 0).toFixed(2)}s</span><button class="evidence-button" data-evidence="${index}">${tr('check.evidence', 'Evidence ↗')}</button></div>`).join('')
-    : `<div class="empty"><strong>${tr('findings.firstScan', 'Your first scan is a fresh start.')}</strong>${tr('findings.firstScanHint', 'Choose a preset to check this repository and create a report.')}</div>`;
+    : `<div class="empty ds-empty-state"><strong>${tr('findings.firstScan', 'Your first scan is a fresh start.')}</strong>${tr('findings.firstScanHint', 'Choose a preset to check this repository and create a report.')}<div><button type="button" class="ds-btn ds-btn--primary" data-empty-scan>${tr('action.newScan', 'New scan')}</button></div></div>`;
   const savedTool = $('#finding-tool').value;
   $('#finding-tool').innerHTML = `<option value="">${tr('findings.allTools', 'All tools')}</option>` + [...new Set(findings.map(finding => finding.tool))].map(tool => `<option>${escapeHTML(tool)}</option>`).join('');
   if ([...$('#finding-tool').options].some(option => option.value === savedTool)) $('#finding-tool').value = savedTool;
   $('#finding-count').textContent = `${findings.length} ${t('summary.findingsCount', 'findings')}`;
   renderFindings();
   document.querySelectorAll('[data-evidence]').forEach(button => button.onclick = () => showEvidence(Number(button.dataset.evidence)));
+  document.querySelectorAll('[data-empty-scan]').forEach(button => button.onclick = () => openScan());
 }
 
 function renderNextActions() {
   const root = $('#next-actions');
   $('#next-count').textContent = `${state.advice?.actions?.length || 0} ${t('next.actionsCount', 'actions')}`;
   if (!state.report || !state.advice) {
-    root.innerHTML = `<p class="muted">${tr('next.noReport', 'Run or select a completed scan to see next actions.')}</p>`;
+    root.innerHTML = `<div class="empty ds-empty-state"><strong>${tr('next.noReport', 'Run or select a completed scan to see next actions.')}</strong><div><button type="button" class="ds-btn ds-btn--primary" data-empty-scan>${tr('action.newScan', 'New scan')}</button></div></div>`;
+    document.querySelectorAll('[data-empty-scan]').forEach(button => button.onclick = () => openScan());
     return;
   }
   const actions = state.advice.actions || [];
   if (!actions.length) {
-    root.innerHTML = `<p class="muted">${tr('next.none', 'No blocking action found. Review the report with your team.')}</p>`;
+    root.innerHTML = `<div class="empty ds-empty-state">${tr('next.none', 'No blocking action found. Review the report with your team.')}</div>`;
     return;
   }
   const desktop = Boolean(state.meta?.desktop);
@@ -416,7 +431,8 @@ function renderNextActions() {
         return `<div class="command"><code>${escapeHTML(text)}</code><div class="command-actions"><button class="secondary small" data-next-copy="${index}:${commandIndex}">${tr('copy', 'Copy')}</button><button class="primary small" data-next-run="${index}:${commandIndex}">${tr('next.runHere', 'Try here')}</button>${desktop ? `<button class="secondary small" data-next-terminal="${index}:${commandIndex}">${tr('next.openTerminal', 'Open terminal')}</button>` : ''}</div></div>${flags ? `<div class="command-warnings">${flags}</div>` : ''}`;
       }).join('')}</div>`
       : '';
-    return `<article class="next-card"><div class="next-card-head"><span class="next-rank" aria-hidden="true">${index + 1}</span><strong>${escapeHTML(action.title)}</strong><span class="badge ${escapeHTML(action.priority)}">${tr(key, action.priority)}</span></div><p><strong>${tr('next.why', 'Why it matters')}:</strong> ${escapeHTML(action.why)}</p>${evidence}<p class="muted"><strong>${tr('next.impact', 'Expected effect')}:</strong> ${escapeHTML(action.impact)}</p>${commands}</article>`;
+    const priorityClass = action.priority === 'block' ? 'ds-pill--fail' : action.priority === 'score' ? 'ds-pill--warn' : action.priority === 'setup' ? 'ds-pill--info' : 'ds-pill--neutral';
+    return `<article class="next-card"><div class="next-card-head"><span class="next-rank" aria-hidden="true">${index + 1}</span><strong>${escapeHTML(action.title)}</strong><span class="badge ds-pill ${priorityClass} ${escapeHTML(action.priority)}">${tr(key, action.priority)}</span></div><p><strong>${tr('next.why', 'Why it matters')}:</strong> ${escapeHTML(action.why)}</p>${evidence}<p class="muted"><strong>${tr('next.impact', 'Expected effect')}:</strong> ${escapeHTML(action.impact)}</p>${commands}</article>`;
   }).join('');
   document.querySelectorAll('[data-next-copy]').forEach(button => button.onclick = guard(async () => {
     const [actionIndex, commandIndex] = button.dataset.nextCopy.split(':').map(Number);
@@ -487,7 +503,7 @@ function renderInsights() {
   }
   const items = state.insights.insights || [];
   if (!items.length) {
-    root.innerHTML = `<p class="muted">${tr('insights.none', 'No findings need guidance in this report.')}</p>`;
+    root.innerHTML = `<div class="empty ds-empty-state">${tr('insights.none', 'No findings need guidance in this report.')}</div>`;
     return;
   }
   root.innerHTML = `<p class="muted">${escapeHTML(state.insights.note)}</p>` + items.map((item, index) => {
@@ -498,7 +514,8 @@ function renderInsights() {
     const draft = item.fix_draft
       ? `<details><summary><strong>${tr('insights.draft', 'Reviewable diff draft')}</strong> · ${escapeHTML(item.fix_draft.path)}:${item.fix_draft.line}</summary><pre class="insight-diff" tabindex="0" aria-label="${tr('aria.diffDraft', 'Reviewable diff draft')}">${escapeHTML(item.fix_draft.diff)}</pre><div class="insight-copy"><button class="secondary small" data-insight-copy="${index}">${tr('insights.copyDiff', 'Copy diff')}</button><span class="muted">${tr('insights.applyWarning', 'CodeProof does not apply changes.')}</span></div></details>`
       : `<p class="muted">${tr('insights.noDraft', 'No automatic draft for this finding. Follow the steps and review the evidence.')}</p>`;
-    return `<article class="insight-card"><div class="next-card-head"><span class="next-rank" aria-hidden="true">${index + 1}</span><strong>${escapeHTML(item.title)}</strong><span class="badge ${escapeHTML(item.severity)}">${escapeHTML(item.severity)}</span></div><p><strong>${tr('insights.steps', 'Suggested steps')}:</strong></p>${steps}<p><strong>${tr('insights.citations', 'Evidence cited')}:</strong></p>${citations}${draft}</article>`;
+    const severityClass = ['error', 'high', 'critical'].includes(item.severity) ? 'ds-pill--fail' : item.severity === 'warning' || item.severity === 'medium' ? 'ds-pill--warn' : 'ds-pill--info';
+    return `<article class="insight-card"><div class="next-card-head"><span class="next-rank" aria-hidden="true">${index + 1}</span><strong>${escapeHTML(item.title)}</strong><span class="badge ds-pill ${severityClass} ${escapeHTML(item.severity)}">${escapeHTML(item.severity)}</span></div><p><strong>${tr('insights.steps', 'Suggested steps')}:</strong></p>${steps}<p><strong>${tr('insights.citations', 'Evidence cited')}:</strong></p>${citations}${draft}</article>`;
   }).join('');
   document.querySelectorAll('[data-insight-copy]').forEach(button => button.onclick = guard(async () => {
     const index = Number(button.dataset.insightCopy);
@@ -515,7 +532,7 @@ function renderInsights() {
 function renderTrend() {
   const runs = state.runs.filter(run => run.status === 'complete').slice(0, 12).reverse();
   if (!runs.length) {
-    $('#trend').innerHTML = `<div class="empty"><strong>${tr('trend.empty', 'Your progress, made visible.')}</strong>${tr('trend.emptyHint', 'Completed scans will build your quality trend.')}</div>`;
+    $('#trend').innerHTML = `<div class="empty ds-empty-state"><strong>${tr('trend.empty', 'Your progress, made visible.')}</strong>${tr('trend.emptyHint', 'Completed scans will build your quality trend.')}</div>`;
     return;
   }
   const points = runs.map((run, index) => [runs.length === 1 ? 250 : 20 + index * 460 / (runs.length - 1), 100 - run.score * 0.8]);
@@ -533,8 +550,10 @@ function renderFindings() {
   state.page = Math.min(state.page, maxPage);
   const slice = filtered.slice(state.page * 25, (state.page + 1) * 25);
   $('#findings').innerHTML = slice.length
-    ? `<div class="table-wrap" tabindex="0" role="region" aria-label="${tr('aria.resultsTable', 'Results table')}"><table><caption class="visually-hidden">${tr('aria.resultsTable', 'Results table')}</caption><thead><tr><th>${tr('table.severity', 'SEVERITY')}</th><th>${tr('table.finding', 'FINDING / LOCATION')}</th><th>${tr('table.tool', 'TOOL')}</th></tr></thead><tbody>${slice.map(finding => `<tr><td><span class="severity ${['error', 'high', 'critical', 'low', 'info'].includes(finding.level) ? finding.level : ''}">${escapeHTML(finding.level)}</span></td><td class="finding-message"><strong>${escapeHTML(finding.message)}</strong><small>${escapeHTML(finding.rule || t('findings.finding', 'Finding'))} · ${escapeHTML(finding.path || t('findings.noLocation', 'No location'))}${finding.line ? ':' + finding.line : ''}</small></td><td>${escapeHTML(finding.tool)}</td></tr>`).join('')}</tbody></table></div>`
-    : `<div class="empty"><strong>${tr(state.report ? 'summary.noMatching' : 'findings.firstScan', state.report ? 'No matching findings.' : 'Your first scan is a fresh start.')}</strong>${tr(state.report ? 'findings.noneHint' : 'summary.startScan', state.report ? 'Some tools provide raw output only. Open check evidence for full diagnostics.' : 'Run a scan to start building your verification history.')}</div>`;
+    ? `<div class="table-wrap" tabindex="0" role="region" aria-label="${tr('aria.resultsTable', 'Results table')}"><table class="ds-table"><caption class="visually-hidden">${tr('aria.resultsTable', 'Results table')}</caption><thead><tr><th>${tr('table.severity', 'SEVERITY')}</th><th>${tr('table.finding', 'FINDING / LOCATION')}</th><th>${tr('table.tool', 'TOOL')}</th></tr></thead><tbody>${slice.map(finding => `<tr><td data-label="${tr('table.severity', 'SEVERITY')}"><span class="severity ${['error', 'high', 'critical', 'low', 'info'].includes(finding.level) ? finding.level : ''}">${escapeHTML(finding.level)}</span></td><td class="finding-message" data-label="${tr('table.finding', 'FINDING / LOCATION')}"><strong>${escapeHTML(finding.message)}</strong><small>${escapeHTML(finding.rule || t('findings.finding', 'Finding'))} · ${escapeHTML(finding.path || t('findings.noLocation', 'No location'))}${finding.line ? ':' + finding.line : ''}</small></td><td data-label="${tr('table.tool', 'TOOL')}">${escapeHTML(finding.tool)}</td></tr>`).join('')}</tbody></table></div>`
+    : `<div class="empty ds-empty-state"><strong>${tr(state.report ? 'summary.noMatching' : 'findings.firstScan', state.report ? 'No matching findings.' : 'Your first scan is a fresh start.')}</strong>${tr(state.report ? 'findings.noneHint' : 'summary.startScan', state.report ? 'Some tools provide raw output only. Open check evidence for full diagnostics.' : 'Run a scan to start building your verification history.')}</div>`;
+  const clearButton = $('#findings-clear-filters');
+  if (clearButton) clearButton.hidden = !(query || tool || severity);
   $('#finding-summary').textContent = t('findings.range', '{from}–{to} of {total} findings', {
     from: filtered.length ? state.page * 25 + 1 : 0,
     to: Math.min((state.page + 1) * 25, filtered.length),
@@ -554,8 +573,8 @@ function showEvidence(index) {
 
 function renderHistory() {
   $('#history').innerHTML = state.runs.length
-    ? `<div class="table-wrap" tabindex="0" role="region" aria-label="${tr('history.tableAria', 'Scan history table')}"><table><caption class="visually-hidden">${tr('history.tableAria', 'Scan history table')}</caption><thead><tr><th>${tr('table.run', 'RUN')}</th><th>${tr('table.preset', 'PRESET')}</th><th>${tr('table.status', 'STATUS')}</th><th>${tr('table.score', 'SCORE')}</th><th>${tr('table.policy', 'POLICY')}</th><th></th></tr></thead><tbody>${state.runs.map(run => `<tr><td><strong>${escapeHTML(date(run.created))}</strong><br><small>${run.id.slice(0, 8)}</small>${run.error ? `<p class="bad">${escapeHTML(run.error)}</p>` : ''}</td><td>${escapeHTML(state.meta.profiles[run.profile]?.label || run.profile)}</td><td>${badge(run.status)}</td><td>${run.score ?? '—'}</td><td>${run.policy_passed === null ? '—' : badge(run.policy_passed ? 'passed' : 'failed')}</td><td>${run.status === 'complete' ? `<button class="evidence-button" data-run="${run.id}">${tr('action.openReport', 'Open report ↗')}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
-    : `<div class="empty"><strong>${tr('trend.empty', 'Your progress, made visible.')}</strong>${tr('summary.startScan', 'Run a scan to start building your verification history.')}</div>`;
+    ? `<div class="table-wrap" tabindex="0" role="region" aria-label="${tr('history.tableAria', 'Scan history table')}"><table class="ds-table"><caption class="visually-hidden">${tr('history.tableAria', 'Scan history table')}</caption><thead><tr><th>${tr('table.run', 'RUN')}</th><th>${tr('table.preset', 'PRESET')}</th><th>${tr('table.status', 'STATUS')}</th><th>${tr('table.score', 'SCORE')}</th><th>${tr('table.policy', 'POLICY')}</th><th></th></tr></thead><tbody>${state.runs.map(run => `<tr><td data-label="${tr('table.run', 'RUN')}"><strong>${escapeHTML(date(run.created))}</strong><br><small>${run.id.slice(0, 8)}</small>${run.error ? `<p class="bad">${escapeHTML(run.error)}</p>` : ''}</td><td data-label="${tr('table.preset', 'PRESET')}">${escapeHTML(state.meta.profiles[run.profile]?.label || run.profile)}</td><td data-label="${tr('table.status', 'STATUS')}">${badge(run.status)}</td><td data-label="${tr('table.score', 'SCORE')}">${run.score ?? '—'}</td><td data-label="${tr('table.policy', 'POLICY')}">${run.policy_passed === null ? '—' : badge(run.policy_passed ? 'passed' : 'failed')}</td><td>${run.status === 'complete' ? `<button class="evidence-button" data-run="${run.id}">${tr('action.openReport', 'Open report ↗')}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
+    : `<div class="empty ds-empty-state"><strong>${tr('trend.empty', 'Your progress, made visible.')}</strong>${tr('summary.startScan', 'Run a scan to start building your verification history.')}</div>`;
   document.querySelectorAll('[data-run]').forEach(button => button.onclick = guard(async () => {
     state.selected = button.dataset.run;
     await refresh();
@@ -580,7 +599,7 @@ function bundleRow(item) {
   const statusLabel = verified ? 'Checksum verified' : 'Checksum failed';
   const encoded = encodeURIComponent(name);
   const safeName = escapeHTML(name);
-  return `<div class="bundle-row"><div class="bundle-row-main"><strong>${safeName}</strong> <span class="badge ${verified ? 'passed' : 'error'}">${tr(statusKey, statusLabel)}</span><p>${escapeHTML(item.description || item.error || item.source || '')}</p><p class="bundle-code">${escapeHTML(item.bundle_sha256 || '—')}</p><p>${tr('bundle.artifactCount', '{count} file(s)', {count: artifacts})} · ${escapeHTML(report.project || '—')} · ${escapeHTML(String(report.score ?? '—'))}/100</p></div><div class="bundle-row-actions"><button class="secondary small" type="button" data-bundle-inspect="${safeName}">${tr('bundle.inspect', 'Inspect')}</button> <button class="secondary small" type="button" data-bundle-verify="${safeName}">${tr('bundle.verify', 'Verify')}</button>${verified ? `<a class="text-link" href="/api/bundles/${encoded}/download" download="codeproof-bundle-${encoded}.json">${tr('bundle.download', 'Download JSON ↓')}</a>` : ''}</div></div>`;
+  return `<div class="bundle-row"><div class="bundle-row-main"><strong>${safeName}</strong> <span class="badge ds-pill ${verified ? 'ds-pill--pass passed' : 'ds-pill--fail error'}">${tr(statusKey, statusLabel)}</span><p>${escapeHTML(item.description || item.error || item.source || '')}</p><p class="bundle-code">${escapeHTML(item.bundle_sha256 || '—')}</p><p>${tr('bundle.artifactCount', '{count} file(s)', {count: artifacts})} · ${escapeHTML(report.project || '—')} · ${escapeHTML(String(report.score ?? '—'))}/100</p></div><div class="bundle-row-actions"><button class="secondary small" type="button" data-bundle-inspect="${safeName}">${tr('bundle.inspect', 'Inspect')}</button> <button class="secondary small" type="button" data-bundle-verify="${safeName}">${tr('bundle.verify', 'Verify')}</button>${verified ? `<a class="text-link" href="/api/bundles/${encoded}/download" download="codeproof-bundle-${encoded}.json">${tr('bundle.download', 'Download JSON ↓')}</a>` : ''}</div></div>`;
 }
 
 function renderBundles() {
@@ -595,7 +614,7 @@ function renderBundles() {
   if (!list) return;
   list.innerHTML = state.bundles.length
     ? state.bundles.map(bundleRow).join('')
-    : `<p class="muted">${tr('bundle.none', 'No bundles yet. Create one from a completed scan.')}</p>`;
+    : `<div class="empty ds-empty-state">${tr('bundle.none', 'No bundles yet. Create one from a completed scan.')}</div>`;
   document.querySelectorAll('[data-bundle-inspect]').forEach(button => button.onclick = () => {
     const detail = $('#bundle-detail');
     detail.hidden = false;
@@ -645,13 +664,21 @@ function updateAggregateControls() {
   const run = $('#aggregate-run');
   const projects = state.projects?.projects || [];
   if (!run) return;
+  const selected = projects.filter(item => state.selectedProjects.has(item.name));
+  const count = $('#project-selected-count');
+  if (count) {
+    count.textContent = projects.length
+      ? t('projects.selected', '{count} selected', {count: selected.length})
+      : '';
+  }
+  const hint = $('#aggregate-disabled-hint');
   if (!projects.length) {
     $('#aggregate-execution-label').hidden = true;
     $('#aggregate-network-label').hidden = true;
     run.disabled = true;
+    if (hint) hint.textContent = t('aggregate.disabledHint', 'Select at least one project and grant any required consent to run.');
     return;
   }
-  const selected = projects.filter(item => state.selectedProjects.has(item.name));
   const needsExecution = selected.some(item => item.execution);
   const needsNetwork = selected.some(item => item.network);
   $('#aggregate-execution-label').hidden = !needsExecution;
@@ -659,6 +686,11 @@ function updateAggregateControls() {
   run.disabled = !selected.length || state.aggregate?.status === 'running'
     || (needsExecution && !$('#aggregate-execution').checked)
     || (needsNetwork && !$('#aggregate-network').checked);
+  if (hint) {
+    hint.textContent = run.disabled
+      ? t('aggregate.disabledHint', 'Select at least one project and grant any required consent to run.')
+      : '';
+  }
 }
 
 function renderProjects() {
@@ -684,13 +716,13 @@ function renderProjects() {
       const name = String(item.name || '');
       const checked = state.selectedProjects.has(name) ? ' checked' : '';
       const flags = item.execution
-        ? `<span class="badge warn">${tr('projects.execution', 'Executes code')}</span>`
+        ? `<span class="badge warn ds-pill ds-pill--warn">${tr('projects.execution', 'Executes code')}</span>`
         : item.network
-          ? `<span class="badge warn">${tr('projects.network', 'Uses network')}</span>`
-          : `<span class="badge passed">${tr('projects.localOnly', 'Local checks only')}</span>`;
+          ? `<span class="badge warn ds-pill ds-pill--warn">${tr('projects.network', 'Uses network')}</span>`
+          : `<span class="badge passed ds-pill ds-pill--pass">${tr('projects.localOnly', 'Local checks only')}</span>`;
       return `<label class="project-row"><input type="checkbox" data-project="${escapeHTML(name)}"${checked}><span class="project-details"><strong>${escapeHTML(name)}</strong><p>${escapeHTML(item.path || '.')} · ${tr('projects.weight', 'weight {value}', {value: item.weight})}</p><p>${escapeHTML(item.policy_source || '—')}</p><span class="project-meta">${flags}</span></span></label>`;
     }).join('')
-    : `<p class="muted">${tr('projects.none', 'No projects found. Add .codeproof-workspace.yml or a project marker file.')}</p>`;
+    : `<div class="empty ds-empty-state">${tr('projects.none', 'No projects found. Add .codeproof-workspace.yml or a project marker file.')}</div>`;
   document.querySelectorAll('[data-project]').forEach(input => input.onchange = () => {
     state.projectsTouched = true;
     if (input.checked) state.selectedProjects.add(input.dataset.project);
@@ -713,7 +745,7 @@ function renderAggregate() {
   }
   if (job.status === 'running') {
     status.textContent = t('aggregate.running', 'Aggregating {count} selected project(s)…', {count: state.selectedProjects.size});
-    root.innerHTML = `<p class="muted">${tr('aggregate.loading', 'Waiting for each project scan to finish. This panel refreshes automatically.')}</p>`;
+    root.innerHTML = `<div class="empty ds-empty-state">${tr('aggregate.loading', 'Waiting for each project scan to finish. This panel refreshes automatically.')}</div>`;
     updateAggregateControls();
     return;
   }
@@ -725,7 +757,7 @@ function renderAggregate() {
   }
   if (job.status !== 'complete' || !job.report) {
     status.textContent = '';
-    root.innerHTML = `<p class="muted">${tr('aggregate.none', 'No workspace aggregation yet. Select projects and choose Aggregate.')}</p>`;
+    root.innerHTML = `<div class="empty ds-empty-state">${tr('aggregate.none', 'No workspace aggregation yet. Select projects and choose Aggregate.')}</div>`;
     updateAggregateControls();
     return;
   }
@@ -763,8 +795,9 @@ function renderPolicyFacts() {
 }
 
 function renderTools() {
+  const cfg = state.meta.policy;
   $('#tools-count').textContent = t('tools.count', '{count} integrated checks', {count: state.meta.tools.length});
-  $('#tools').innerHTML = state.meta.tools.map(tool => `<article class="tool-card"><div class="tool-card-top"><span class="mini-icon" aria-hidden="true">${escapeHTML(tool.id[0].toUpperCase())}</span><h3>${escapeHTML(tool.id)}</h3>${badge(tool.available ? 'passed' : 'unavailable')}</div><strong>${escapeHTML(tool.label)}</strong><p>${escapeHTML(tool.description)}</p><code>${escapeHTML(tool.available ? t('tools.ready', 'Ready to use in a scan preset') : tool.install)}</code></article>`).join('');
+  $('#tools').innerHTML = state.meta.tools.map(tool => `<article class="tool-card ds-card"><div class="tool-card-top"><span class="mini-icon" aria-hidden="true">${escapeHTML(tool.id[0].toUpperCase())}</span><h3>${escapeHTML(tool.id)}</h3>${badge(tool.available ? 'passed' : 'unavailable')}</div><strong>${escapeHTML(tool.label)}</strong><p>${escapeHTML(tool.description)}</p><code>${escapeHTML(tool.available ? t('tools.ready', 'Ready to use in a scan preset') : tool.install)}</code></article>`).join('');
   const commands = ['codeproof scan . --jobs 3', 'codeproof templates', 'codeproof policy --diff-template team', 'codeproof changed .', 'codeproof history . --format csv', 'codeproof verify-viewer report.html', 'codeproof scan . --cache', 'codeproof policy --json'];
   $('#commands').innerHTML = commands.map((command, index) => `<div class="command"><code>${escapeHTML(fullCommand(command))}</code><button class="secondary small" data-copy="${index}">${tr('copy', 'Copy')}</button></div>`).join('');
   document.querySelectorAll('[data-copy]').forEach(button => button.onclick = guard(async () => {
@@ -786,9 +819,9 @@ function renderTools() {
     ['guide.security', 'security'],
     ['guide.release', 'policy'],
   ];
-  $('#guides').innerHTML = guides.map(([key, profile], index) => `<article class="guide-card"><span class="guide-number">0${index + 1}</span><h3>${tr(key + '.title')}</h3><p>${tr(key + '.desc')}</p><button class="text-link" data-guide="${profile}">${tr(key + '.action')} →</button></article>`).join('');
+  $('#guides').innerHTML = guides.map(([key, profile], index) => `<article class="guide-card ds-card"><span class="guide-number">0${index + 1}</span><h3>${tr(key + '.title')}</h3><p>${tr(key + '.desc')}</p><button class="text-link" data-guide="${profile}">${tr(key + '.action')} →</button></article>`).join('');
   document.querySelectorAll('[data-guide]').forEach(button => button.onclick = () => openScan(button.dataset.guide));
-  $('#profiles').innerHTML = Object.entries(state.meta.profiles).map(([key, profile]) => `<label class="profile"><input type="radio" name="profile" value="${key}" ${key === state.profile ? 'checked' : ''}><strong>${escapeHTML(profile.label)}</strong><p>${escapeHTML(profile.description)}</p></label>`).join('');
+  $('#profiles').innerHTML = Object.entries(state.meta.profiles).map(([key, profile]) => `<label class="profile"><input type="radio" name="profile" value="${key}" ${key === state.profile ? 'checked' : ''}><strong>${escapeHTML(profile.label)}</strong><p>${escapeHTML(profile.description)}</p><span class="profile-tools">${(profile.tools || []).map(tool => `<span class="ds-pill ds-pill--neutral">${escapeHTML(tool)}</span>`).join('')}</span></label>`).join('');
   document.querySelectorAll('[name="profile"]').forEach(radio => radio.onchange = () => { state.profile = radio.value; updateScope(); });
   $('#threshold').value = cfg.fail_under;
   $('#jobs').innerHTML = Array.from({length: 8}, (_, index) => `<option>${index + 1}</option>`).join('');
@@ -798,11 +831,13 @@ function renderTools() {
 
 function updateScope() {
   const profile = state.meta.profiles[state.profile];
-  $('#scan-tools').textContent = profile.tools.join(' · ') || t('scan.noChecks', 'No enabled checks');
+  $('#scan-tools').innerHTML = profile.tools.length
+    ? profile.tools.map(tool => `<span class="ds-pill ds-pill--neutral">${escapeHTML(tool)}</span>`).join('')
+    : escapeHTML(t('scan.noChecks', 'No enabled checks'));
   $('#execution-label').hidden = !profile.execution;
   $('#network-label').hidden = !profile.network;
-  $('#allow-execution').checked = false;
-  $('#allow-network').checked = false;
+  // Consent choices intentionally survive profile switches; the server
+  // still validates consent against the submitted profile.
 }
 
 function openModal(id, opener) {
@@ -830,13 +865,65 @@ document.querySelectorAll('[data-close]').forEach(button => button.onclick = () 
 document.querySelectorAll('dialog').forEach(dialog => dialog.addEventListener('close', () => {
   const target = state.lastFocus;
   state.lastFocus = null;
-  if (target && document.contains(target) && typeof target.focus === 'function') target.focus();
+  if (!target || !document.contains(target) || typeof target.focus !== 'function') return;
+  // The opener may since have been hidden (e.g. the hero scan button once a
+  // report exists); fall back to the always-visible New scan action.
+  if (target.getClientRects().length) target.focus();
+  else $('#new-scan')?.focus();
 }));
 for (const id of ['finding-search', 'finding-tool', 'finding-severity']) {
   $(`#${id}`).addEventListener(id === 'finding-search' ? 'input' : 'change', () => { state.page = 0; renderFindings(); });
 }
 $('#prev').onclick = () => { state.page--; renderFindings(); };
 $('#next').onclick = () => { state.page++; renderFindings(); };
+$('#findings-clear-filters').onclick = () => {
+  $('#finding-search').value = '';
+  $('#finding-tool').value = '';
+  $('#finding-severity').value = '';
+  state.page = 0;
+  renderFindings();
+  $('#finding-search').focus();
+};
+$('#compare-swap').onclick = () => {
+  const baseline = $('#baseline');
+  const current = $('#current');
+  if (!baseline.value || !current.value) return;
+  [baseline.value, current.value] = [current.value, baseline.value];
+  state.compareTouched = true;
+  if (!$('#compare').disabled && baseline.value !== current.value) $('#compare').click();
+};
+
+function selectHistoryTab(name) {
+  const panels = {
+    runs: 'history-panel-runs',
+    changed: 'history-panel-changed',
+    compare: 'history-panel-compare',
+    bundles: 'bundle-panel',
+  };
+  document.querySelectorAll('[data-history-tab]').forEach(tab => {
+    const active = tab.dataset.historyTab === name;
+    tab.setAttribute('aria-selected', String(active));
+    tab.classList.toggle('active', active);
+    tab.tabIndex = active ? 0 : -1;
+  });
+  for (const [key, panelId] of Object.entries(panels)) {
+    const panel = document.getElementById(panelId);
+    if (panel) panel.hidden = key !== name;
+  }
+}
+document.querySelectorAll('[data-history-tab]').forEach(tab => {
+  tab.addEventListener('click', () => selectHistoryTab(tab.dataset.historyTab));
+});
+document.querySelector('[role="tablist"]')?.addEventListener('keydown', event => {
+  if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+  const tabs = [...document.querySelectorAll('[data-history-tab]')];
+  const index = tabs.findIndex(tab => tab.getAttribute('aria-selected') === 'true');
+  if (index < 0) return;
+  const nextTab = tabs[(index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
+  selectHistoryTab(nextTab.dataset.historyTab);
+  nextTab.focus();
+  event.preventDefault();
+});
 $('#refresh').onclick = guard(refresh);
 $('#projects-refresh').onclick = () => guard(async () => {
   await Promise.all([loadProjects(), loadAggregate()]);

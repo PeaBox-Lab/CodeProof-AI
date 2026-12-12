@@ -221,7 +221,7 @@ Full UX + structure audit (`docs/ui-redesign.md`), then an additive redesign of 
 - **Design system:** 4pt spacing/type/radius tokens appended to the existing palettes (contrast pairs unchanged by construction), unified cards/pills (colored priority/severity), one empty-state pattern with first-scan CTA, distinct error/warning alerts, profile tool chips in the scan dialog, consent preserved across profile switches.
 - **Mobile:** repository switcher always visible (compact sidebar strip), responsive table cards, bottom-sheet dialogs, ≥44px touch targets in toolbars.
 - **Structure (behind facades, behaviour-identical):** `reporting.py` split per format with re-export facade; `make_server` extracted to `workspace_server.py` with `workspace.make_server` wrapper (patch targets preserved); `core.py` execution-context helpers extracted with re-exports.
-- Screenshot QA committed under `docs/ui-revamp-screenshots/`. Version bumped to 1.19.0; tag/release remain maintainer steps.
+- Screenshot QA committed under `docs/ui-revamp-screenshots/` (13 captures: first-run/results/dialog/history-tabs/projects/tools/policy/guides/dark/mobile, driven through a real UI scan). Independent QA review verified 0 ids/keys/wiring removed and caught+fixed a hidden bundle-status live region and a borderline info-badge contrast (now gated as a 13th pair). Also fixed a latent `cfg` ReferenceError in `renderTools` (threshold/jobs seeding + `updateScope` were unreachable). Version bumped to 1.19.0; tag/release remain maintainer steps.
 
 ## Future roadmap (post-1.19)
 

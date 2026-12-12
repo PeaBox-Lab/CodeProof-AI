@@ -26,6 +26,17 @@
   --warn: #8a5a12;
   --warn-soft: #fff4dd;
   --shadow: 0 4px 16px rgba(20, 42, 61, 0.06);
+  /* Design tokens (v1.19): non-color scales shared by every palette. */
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px;
+  --space-5: 20px; --space-6: 24px; --space-8: 32px; --space-10: 40px;
+  --radius-xs: 4px; --radius-sm: 6px; --radius-md: 8px; --radius-lg: 12px;
+  --radius-xl: 16px; --radius-pill: 999px;
+  --text-xs: 11px; --text-sm: 13px; --text-base: 14px; --text-lg: 16px;
+  --text-xl: 20px; --text-2xl: 24px; --text-3xl: 32px;
+  --shadow-sm: 0 1px 2px rgba(20, 42, 61, 0.06);
+  --shadow-lg: 0 18px 70px rgba(5, 20, 35, 0.35);
+  --sidebar-w: 248px; --topbar-h: 66px;
+  --control-h: 38px; --control-h-sm: 30px; --touch-target: 44px;
 }
 
 :root[data-theme='dark'] {
@@ -782,6 +793,77 @@ dialog::backdrop { background: rgba(8, 22, 36, 0.62); backdrop-filter: blur(3px)
 }
 #locale-select { max-width: 100px; padding: 7px 9px; font-size: 12px; }
 
+/* ---- Design-system layer (v1.19): additive ds-* components. Existing
+   classes keep their rules above; these later rules unify radii/spacing
+   and style the new hooks without renaming anything the tests rely on. */
+.panel, .metric, .tool-card, .guide-card, .hero { border-radius: var(--radius-lg); }
+.primary, .secondary, input, select { border-radius: var(--radius-md); }
+.badge, .tag { border-radius: var(--radius-pill); }
+dialog { border-radius: var(--radius-xl); box-shadow: var(--shadow-lg); }
+
+.ds-btn { min-height: var(--control-h); }
+.ds-btn--primary { background: var(--accent); color: var(--accent-ink); border: 1px solid var(--accent); }
+.ds-btn--primary:hover { background: var(--accent-hover); }
+.ds-btn--secondary { background: var(--surface); color: var(--ink); border: 1px solid var(--line); }
+.ds-btn--secondary:hover { background: var(--surface-2); border-color: var(--accent); }
+.ds-btn--lg { padding: 12px 20px; font-size: var(--text-base); }
+.ds-btn--sm { padding: 7px 12px; font-size: var(--text-sm); min-height: var(--control-h-sm); }
+
+.ds-card {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius-lg); box-shadow: var(--shadow-sm);
+  padding: var(--space-5); min-width: 0;
+}
+.ds-pill { border-radius: var(--radius-pill); padding: 2px 10px; }
+.ds-pill--pass { color: var(--good); background: var(--good-soft); }
+.ds-pill--fail { color: var(--danger); background: var(--danger-soft); }
+.ds-pill--warn { color: var(--warn); background: var(--warn-soft); }
+.ds-pill--info { color: var(--accent); background: var(--surface); }
+.ds-pill--neutral { color: var(--ink); background: var(--surface-3); }
+.badge.block.ds-pill { border-color: var(--danger); }
+.badge.score.ds-pill { border-color: var(--warn); }
+.badge.setup.ds-pill { border-color: var(--accent); }
+
+.ds-stat { padding: var(--space-4) var(--space-5); }
+.ds-stat--verdict .metric-value { font-size: var(--text-3xl); }
+.ds-nav-icon { font-size: 15px; width: 20px; text-align: center; flex-shrink: 0; }
+.ds-utility-group { display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.ds-selected-count, .ds-disabled-hint { padding: 0 21px; }
+.ds-disabled-hint { color: var(--warn); font-weight: 600; }
+.ds-swap { flex: 0 0 auto; align-self: end; font-size: 15px; }
+.profile-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--space-2); }
+.profile-tools .ds-pill, #scan-tools .ds-pill { font-size: var(--text-xs); }
+#scan-tools .ds-pill { margin: 0 4px 4px 0; display: inline-block; }
+.ds-stack { display: grid; gap: var(--space-5); align-content: start; min-width: 0; }
+.retention-panel { padding: var(--space-5); }
+.retention-panel .retention-control { border-top: 0; margin-top: 0; padding-top: 0; }
+
+#page-overview.has-report .ds-hero { display: none; }
+.ds-empty-state { padding: var(--space-8) var(--space-5); }
+.ds-empty-state .ds-btn { margin-top: var(--space-3); }
+
+.ds-tabs {
+  display: flex; gap: var(--space-2); flex-wrap: wrap; margin-bottom: var(--space-4);
+}
+.ds-tab {
+  background: var(--surface); border: 1px solid var(--line); color: var(--ink);
+  border-radius: var(--radius-pill); padding: 8px 16px;
+  font-size: var(--text-sm); font-weight: 600;
+}
+.ds-tab:hover { border-color: var(--accent); }
+.ds-tab.active, .ds-tab[aria-selected='true'] {
+  background: var(--accent); color: var(--accent-ink); border-color: var(--accent);
+}
+.ds-disclosure {
+  margin: 0 21px 20px; border: 1px solid var(--line);
+  border-radius: var(--radius-lg); background: var(--surface-2);
+}
+.ds-disclosure summary {
+  cursor: pointer; padding: var(--space-3) var(--space-4);
+  font-weight: 600; font-size: var(--text-sm);
+}
+.ds-disclosure .bundle-form { padding-top: var(--space-4); }
+
 /* High contrast is an override of every palette above, not a fourth palette. */
 :root[data-contrast='high'] {
   color-scheme: light;
@@ -822,6 +904,9 @@ dialog::backdrop { background: rgba(8, 22, 36, 0.62); backdrop-filter: blur(3px)
 :root[data-contrast='high'] .command,
 :root[data-contrast='high'] .scan-scope,
 :root[data-contrast='high'] .next-card,
+:root[data-contrast='high'] .ds-card,
+:root[data-contrast='high'] .ds-tabpanel,
+:root[data-contrast='high'] .ds-disclosure,
 :root[data-contrast='high'] .insight-card {
   background: #ffffff; color: #000000; border-color: #000000;
 }
@@ -842,6 +927,8 @@ dialog::backdrop { background: rgba(8, 22, 36, 0.62); backdrop-filter: blur(3px)
 :root[data-contrast='high'] .secondary { background: #ffffff; color: #000000; border: 2px solid #000000; }
 :root[data-contrast='high'] th { background: #ffffff; color: #000000; border-color: #000000; }
 :root[data-contrast='high'] .badge { border: 1px solid #000000; background: #ffffff; color: #000000; }
+:root[data-contrast='high'] .ds-tab { background: #ffffff; color: #000000; border-color: #000000; }
+:root[data-contrast='high'] .ds-tab[aria-selected='true'] { background: #000000; color: #ffffff; }
 :root[data-contrast='high'] button:focus-visible,
 :root[data-contrast='high'] a:focus-visible,
 :root[data-contrast='high'] input:focus-visible,
@@ -952,4 +1039,52 @@ dialog::backdrop { background: rgba(8, 22, 36, 0.62); backdrop-filter: blur(3px)
   .tool-card { padding: 19px; }
   .metric-value { font-size: 28px; }
   .top-actions .local-badge { display: none; }
+}
+
+/* ---- Revamp responsive overrides (v1.19): later rules win over the
+   legacy breakpoints above for the same selectors. ---- */
+@media (max-width: 800px) {
+  .sidebar {
+    position: static; width: auto; max-height: none; display: block;
+    padding: 12px 16px 14px; overflow: visible;
+  }
+  .sidebar .repo-switch { display: flex; margin: 10px 0 0; width: 100%; }
+  .sidebar .nav-label:not(.resources) { display: none; }
+  .topbar { height: auto; min-height: 54px; padding: 10px 18px; flex-wrap: wrap; gap: 8px; }
+  .readiness { display: block; }
+  .check-required { display: block; }
+  .check-row { flex-wrap: wrap; }
+  .hero-graphic { display: none; }
+}
+
+@media (max-width: 640px) {
+  .ds-table thead {
+    position: absolute; width: 1px; height: 1px; overflow: hidden;
+    clip: rect(0, 0, 0, 0); white-space: nowrap;
+  }
+  .ds-table, .ds-table tbody, .ds-table tr, .ds-table td { display: block; width: 100%; }
+  .ds-table tr { border-top: 1px solid var(--line); padding: 10px 16px; }
+  .ds-table td {
+    border-bottom: 0; padding: 4px 0; display: flex; gap: 10px;
+    justify-content: space-between; align-items: baseline;
+  }
+  .ds-table td[data-label]::before {
+    content: attr(data-label); font-size: var(--text-xs); font-weight: 700;
+    color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em;
+    flex-shrink: 0; padding-top: 3px;
+  }
+  .ds-table td.finding-message { display: block; text-align: left; min-width: 0; }
+  .ds-table td.finding-message::before { display: block; margin-bottom: 2px; }
+  dialog.ds-dialog {
+    margin: auto 0 0; width: 100%; max-width: 100%;
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0; border-bottom: 0;
+    max-height: 92vh;
+  }
+  .ds-tabs { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; }
+  .ds-tab { white-space: nowrap; min-height: var(--touch-target); }
+  .pagination .secondary, .compare-controls .secondary, .findings-toolbar .secondary {
+    min-height: var(--touch-target);
+  }
+  .tool-grid, .guide-grid { grid-template-columns: 1fr; }
+  .ds-swap { align-self: center; }
 }
