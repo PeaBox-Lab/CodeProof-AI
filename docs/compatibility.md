@@ -151,6 +151,18 @@ python scripts/check_packaging.py
   unchanged. `baseline verify` exits **0** on a valid baseline and **2** on
   invalid or changed input; `scan --baseline` with a missing/invalid file
   exits **2** before running checks. See [`baselines.md`](baselines.md).
+- `checks.secrets.config` names a known-secrets baseline file (contained
+  local file, JSON in detect-secrets baseline shape — create one with
+  `detect-secrets scan --all-files > .secrets.baseline`). CodeProof scans
+  plainly and subtracts baseline `(path, hashed_secret)` entries itself:
+  the upstream `--baseline` mode is never used because it rewrites the
+  baseline file and absorbs new findings. The baseline file itself is
+  excluded from scanning; malformed/outside baselines are `unavailable`.
+  Hashes are used transiently for subtraction and never appear in reports.
+- Workspace scans snapshot their repository root and history database
+  atomically at start, so a repository switch during policy load cannot
+  pair one repo's policy with another's root/history. `serve`/`desktop`
+  print a warning when binding beyond loopback.
 - `aggregate --jobs N` bounds total concurrency: above 1, projects scan
   in parallel (checks within a project serial), order and first-error
   semantics match the sequential loop. `aggregate --format sarif` writes a

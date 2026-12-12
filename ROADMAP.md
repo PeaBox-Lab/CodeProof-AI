@@ -1,6 +1,6 @@
 # CodeProof-AI — 10-Release Roadmap
 
-Current release: **2.1.0 — Scale: parallel aggregate & aggregate SARIF** (see v2.1 entry below; tag/release pending). Previous: 2.0.0 reviewed fixes.
+Current release: **2.2.0 — Hardening, secrets baselines & suppressions visibility** (see v2.2 entry below; tag/release pending). Previous: 2.1.0 scale.
 
 ## Guiding principles
 
@@ -245,7 +245,15 @@ Full UX + structure audit (`docs/ui-redesign.md`), then an additive redesign of 
 - **Benchmark-gated deferrals (documented, not silently dropped):** per-file cache granularity would require restructuring syntax/imports adapters into per-file sub-results with a new cache schema — the measured project-parallelism addresses the common monorepo-repeat-scan pain first; revisit with profile data from real large repos. Streaming HTML is deferred because report inputs are already policy-bounded (raw-output tails and findings caps bound peak memory independent of report size).
 - Tests in `tests/test_v210_scale.py` (serial/parallel equivalence, error-order determinism, concurrent-cache integrity, SARIF schema validation). Verified: 335 passed (1 skipped: Windows symlink), ruff/mypy clean, CI script gates pass. Version bumped to 2.1.0; tag/release remain maintainer steps.
 
-## Future roadmap (post-2.1)
+### v2.2.0 — Hardening, secrets baselines & suppressions visibility — **delivered in working tree**
+
+- **Workspace scan race fixed:** `Workspace.start` atomically snapshots root + history DB under lock and loads policy from the snapshot; the scan thread scans/stores against the snapshot, so a repository switch during policy load can no longer pair one repo's policy with another's root or history (regression test switches roots mid-load).
+- **Non-loopback bind warning:** `serve` and `desktop` print an explicit warning beyond loopback (session token is not authentication).
+- **detect-secrets baselines:** `checks.secrets.config` names a contained baseline file; CodeProof scans plainly and subtracts `(path, hashed_secret)` entries itself — never using upstream `--baseline`, which rewrites the file and absorbs new secrets (verified empirically). The baseline file is excluded from scanning; hashes never reach reports; malformed/outside baselines are `unavailable`.
+- **Policy page suppressions visibility:** configured entries with reasons/expiry (expired badged from policy dates or latest-report metadata) plus applied/expired summary from the selected report — read-only, mirroring the CLI/policy-first model.
+- Tests in `tests/test_v220_hardening.py`. Verified: 342 passed (1 skipped: Windows symlink), ruff/mypy clean, CI script gates pass, policy-suppressions screenshot captured. Version bumped to 2.2.0; tag/release remain maintainer steps.
+
+## Future roadmap (post-2.2)
 
 Direction from the 2026-12-12 audit: **stop adding surfaces; deepen the daily loop.**
 The engine and evidence model are mature; adoption mechanics were the gap.
@@ -260,7 +268,7 @@ Delivered: coverage generation (`run:` config), `codeproof sbom` (argued as its 
 
 ### v1.20 candidate — Suppressions with reasons — **delivered as v1.20.0 above**
 
-Delivered: policy suppressions applied post-cache (findings never deleted), expiry surfaced in report metadata/limitations and `next`, insights suppression drafts that never write policy. Remaining follow-ups: detect-secrets baseline config, workspace UI for managing suppressions (deliberately CLI/policy-first).
+Delivered: policy suppressions applied post-cache (findings never deleted), expiry surfaced in report metadata/limitations and `next`, insights suppression drafts that never write policy. Follow-ups since delivered: detect-secrets baseline config and read-only suppressions visibility on the workspace Policy page (v2.2.0); editing stays in the policy file by design.
 
 ### v2.0 candidate — Reviewed fixes — **delivered as v2.0.0 above**
 

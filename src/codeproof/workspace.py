@@ -626,7 +626,13 @@ class Workspace:
 
     @contextmanager
     def connect(self):
-        connection = sqlite3.connect(self.db, timeout=10)
+        with self._connect_db(self.db) as connection:
+            yield connection
+
+    @staticmethod
+    @contextmanager
+    def _connect_db(db_path):
+        connection = sqlite3.connect(db_path, timeout=10)
         try:
             with connection:
                 yield connection
@@ -835,8 +841,14 @@ class Workspace:
             return bundle_to_json(read_bundle(self._bundle_file(name)))
 
     def start(self, request: ScanRequest):
-        cfg = selected_policy(self.root, request)
-        _, execution, network = capabilities(cfg, self.root)
+        # Snapshot root+db atomically first: a repository switch landing
+        # between policy load and thread start must not pair one repo's
+        # policy with another repo's root/history (the scan thread runs
+        # against the snapshot, and results land in the snapshot's DB).
+        with self.lock:
+            root_snapshot, db_snapshot = self.root, self.db
+        cfg = selected_policy(root_snapshot, request)
+        _, execution, network = capabilities(cfg, root_snapshot)
         if execution and not request.allow_execution:
             raise ValueError(
                 "This profile executes repository or package code. Enable execution to continue."
@@ -851,7 +863,7 @@ class Workspace:
             if self.changing:
                 raise RuntimeError("The repository is changing. Try again shortly.")
             id_ = uuid4().hex
-            with self.connect() as db:
+            with self._connect_db(db_snapshot) as db:
                 db.execute(
                     "INSERT INTO runs(id,created,status,profile) VALUES(?,?,?,?)",
                     (
@@ -865,13 +877,21 @@ class Workspace:
                     f"DELETE FROM runs WHERE id NOT IN (SELECT id FROM runs ORDER BY created DESC LIMIT {self.retention})"
                 )
             self.active = id_
-            threading.Thread(target=self._execute, args=(id_, cfg), daemon=True).start()
+            threading.Thread(
+                target=self._execute,
+                args=(id_, cfg, root_snapshot, db_snapshot),
+                daemon=True,
+            ).start()
         return id_
 
-    def _execute(self, id_, cfg):
+    def _execute(self, id_, cfg, root=None, db_path=None):
+        # Defaults preserve the historical direct-call contract; start()
+        # always passes its captured snapshot explicitly.
+        root = self.root if root is None else root
+        db_path = self.db if db_path is None else db_path
         try:
-            report = scan(self.root, cfg)
-            with self.connect() as db:
+            report = scan(root, cfg)
+            with self._connect_db(db_path) as db:
                 db.execute(
                     "UPDATE runs SET status='complete',report=?,score=?,passed=?,findings=? WHERE id=?",
                     (
@@ -883,7 +903,7 @@ class Workspace:
                     ),
                 )
         except Exception as exc:
-            with self.connect() as db:
+            with self._connect_db(db_path) as db:
                 db.execute(
                     "UPDATE runs SET status='error',error=? WHERE id=?", (str(exc), id_)
                 )

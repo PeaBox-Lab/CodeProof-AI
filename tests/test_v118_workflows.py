@@ -211,15 +211,16 @@ def test_secrets_parser_redacts_values():
     assert evidence["scanner"] == "detect-secrets"
 
 
-def test_secrets_config_is_explicitly_rejected(monkeypatch, tmp_path):
+def test_secrets_config_outside_repo_is_unavailable(monkeypatch, tmp_path):
     called = []
     monkeypatch.setattr(
         "codeproof.adapters.run_bounded", lambda *a, **k: called.append(a)
     )
     result = adapters.run(
-        "secrets", tmp_path, "baseline.cfg", 30, ["src"], ["tests"], 100_000
+        "secrets", tmp_path, "../outside.baseline", 30, ["src"], ["tests"], 100_000
     )
     assert result.status == Status.unavailable
+    assert "contained local file" in result.summary
     assert called == []
 
 

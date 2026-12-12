@@ -249,8 +249,30 @@ def _parse_format(output: str) -> tuple[list[Finding], dict[str, Any]]:
     return findings, evidence
 
 
+def _baseline_hashes(data: Any) -> set[tuple[str, str]]:
+    """Extract ``(path, hashed_secret)`` pairs from a detect-secrets baseline.
+
+    Hashes are used only transiently for subtraction here; they are never
+    copied into findings or evidence.
+    """
+    hashes: set[tuple[str, str]] = set()
+    if not isinstance(data, dict):
+        return hashes
+    results = data.get("results")
+    if not isinstance(results, dict):
+        return hashes
+    for path, items in results.items():
+        if not isinstance(items, list):
+            continue
+        key = str(path).replace("\\", "/").removeprefix("./")
+        for item in items:
+            if isinstance(item, dict) and item.get("hashed_secret"):
+                hashes.add((key, str(item["hashed_secret"])))
+    return hashes
+
+
 def parse_findings_with_evidence(
-    name: str, output: str
+    name: str, output: str, baseline_hashes: set[tuple[str, str]] | None = None
 ) -> tuple[list[Finding], dict[str, Any]]:
     """Return findings plus bounded, additive details for text-based tools."""
     if name == "mypy":
@@ -310,9 +332,22 @@ def parse_findings_with_evidence(
             return parsed, {}
         if name == "secrets" and isinstance(data, dict):
             parsed = []
+            subtracted = 0
             for path in sorted(_mapping(data.get("results"))):
                 for item in _list(_mapping(data.get("results")).get(path)):
                     entry = _mapping(item)
+                    if baseline_hashes is not None:
+                        key = (
+                            str(entry.get("filename") or path)
+                            .replace("\\", "/")
+                            .removeprefix("./")
+                        )
+                        if (
+                            key,
+                            str(entry.get("hashed_secret") or ""),
+                        ) in baseline_hashes:
+                            subtracted += 1
+                            continue
                     secret_type = _bounded_text(entry.get("type"), _MAX_TOOL_CODE)
                     parsed.append(
                         Finding(
@@ -329,11 +364,12 @@ def parse_findings_with_evidence(
                             rule=secret_type or None,
                         )
                     )
-            evidence = (
-                {"secrets_found": len(parsed), "scanner": "detect-secrets"}
-                if parsed
-                else {"scanner": "detect-secrets"}
-            )
+            evidence: dict[str, Any] = {"scanner": "detect-secrets"}
+            if parsed:
+                evidence["secrets_found"] = len(parsed)
+            if baseline_hashes is not None:
+                evidence["baseline_entries"] = len(baseline_hashes)
+                evidence["suppressed_by_baseline"] = subtracted
             return parsed, evidence
         if name == "pip-audit" and isinstance(data, dict):
             parsed = []
@@ -513,16 +549,37 @@ def run(
         "pytest": "-c",
         "bandit": "-c",
     }
+    # Secrets config names a known-secrets baseline file. The tool's own
+    # --baseline mode rewrites that file and absorbs new findings, so we
+    # never pass it: we scan plainly and subtract baseline entries here.
+    secrets_baseline: set[tuple[str, str]] | None = None
     if name == "secrets" and cfg:
-        return CheckResult(
-            name=name,
-            status=Status.unavailable,
-            command=cmd,
-            summary=(
-                "secrets config is not supported yet; remove checks.secrets.config "
-                "(detect-secrets baselines are planned for a future release)"
-            ),
-        )
+        resolved_baseline = contained_config_file(root, cfg)
+        if resolved_baseline is None:
+            return CheckResult(
+                name=name,
+                status=Status.unavailable,
+                command=cmd,
+                summary=(
+                    "secrets baseline must be a contained local file inside "
+                    f"the repository: {cfg[:120]}"
+                ),
+            )
+        try:
+            baseline_data = json.loads(resolved_baseline.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError):
+            return CheckResult(
+                name=name,
+                status=Status.unavailable,
+                command=cmd,
+                summary=(f"secrets baseline could not be parsed as JSON: {cfg[:120]}"),
+            )
+        secrets_baseline = _baseline_hashes(baseline_data)
+        baseline_relative = resolved_baseline.relative_to(root.resolve()).as_posix()
+        config_evidence = {"config": baseline_relative}
+        # The baseline's own hashed values look like secrets to a plain
+        # scan; exclude the file itself (its entries are subtracted above).
+        cmd = [*cmd, "--exclude-files", re.escape(baseline_relative)]
     if name == "pip-audit" and cfg:
         return CheckResult(
             name=name,
@@ -606,7 +663,9 @@ def run(
             max_output_bytes=max_output_bytes,
             env={**os.environ, "NO_COLOR": "1"},
         )
-        findings, detail = parse_findings_with_evidence(name, cp.stdout or "")
+        findings, detail = parse_findings_with_evidence(
+            name, cp.stdout or "", secrets_baseline
+        )
         if name == "pip-audit" and audit_evidence:
             for finding in findings:
                 finding.path = audit_evidence["manifest"]

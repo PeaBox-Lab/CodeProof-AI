@@ -118,7 +118,7 @@ def _execution_context(
     # when it resolves locally, otherwise a digest of the bounded config
     # string (remote Semgrep references, invalid local paths). A changed
     # config file therefore surfaces in `compare` as rules_changed.
-    for tool in ("ruff", "format", "mypy", "pytest", "bandit", "semgrep"):
+    for tool in ("ruff", "format", "mypy", "pytest", "bandit", "semgrep", "secrets"):
         check = cfg.checks.get(tool)
         if not (check and check.enabled and check.config):
             continue

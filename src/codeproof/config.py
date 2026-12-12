@@ -36,7 +36,7 @@ TOOL_INFO = {
     ),
     "secrets": (
         "Secrets",
-        "Scans files for likely credentials with detect-secrets; findings carry no secret values",
+        "Scans files for likely credentials with detect-secrets; config names a known-secrets baseline to subtract (findings carry no secret values)",
         "secrets",
     ),
     "coverage": (

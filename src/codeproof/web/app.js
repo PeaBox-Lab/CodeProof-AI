@@ -792,6 +792,25 @@ function renderPolicyFacts() {
   input.max = String(max);
   input.value = String(state.meta.retention);
   $('#retention-hint').textContent = t('policy.retentionHint', 'Keeps at most {count} run(s). Older runs are removed when the limit is lowered or a new scan starts.', {count: state.meta.retention});
+  const suppressionsRoot = $('#policy-suppressions');
+  if (suppressionsRoot) {
+    const entries = cfg.suppressions || [];
+    const meta = state.report?.suppressions;
+    const today = new Date().toISOString().slice(0, 10);
+    const rows = entries.map((entry, index) => {
+      const ruleMeta = meta?.rules?.[index];
+      const expired = ruleMeta ? Boolean(ruleMeta.expired) : Boolean(entry.expires && entry.expires < today);
+      const scope = `${escapeHTML(entry.tool)} · ${escapeHTML(entry.rule || '*')} · ${escapeHTML(entry.path || '*')}`;
+      const reason = entry.reason ? ` — ${escapeHTML(entry.reason)}` : '';
+      const expiry = expired
+        ? `<span class="badge warn ds-pill ds-pill--warn">${tr('policy.suppressionExpired', 'expired')}</span>`
+        : escapeHTML(entry.expires || '');
+      return `<div class="policy-fact"><span>${scope}${reason}</span><strong>${expiry}</strong></div>`;
+    }).join('');
+    suppressionsRoot.innerHTML = `<h3>${tr('policy.suppressionsTitle', 'Suppressions')}</h3>`
+      + (rows || `<p class="muted">${tr('policy.suppressionsNone', 'No suppressions configured.')}</p>`)
+      + (meta ? `<p class="muted">${escapeHTML(t('policy.suppressionsSummary', '{applied} applied · {expired} expired in the latest report', {applied: meta.applied, expired: meta.expired}))}</p>` : '');
+  }
 }
 
 function renderTools() {

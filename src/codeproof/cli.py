@@ -2245,6 +2245,21 @@ def hook_uninstall(
     console.print(f"Hook {result['action']}: {result['path']}", markup=False)
 
 
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _nonloopback_warning(host: str) -> str | None:
+    """Warn when binding beyond loopback exposes the token-bearing workspace."""
+    if host.strip().lower() in LOOPBACK_HOSTS:
+        return None
+    return (
+        f"Warning: binding to {host} exposes the workspace beyond this machine. "
+        "The per-session token limits cross-site calls but is not user "
+        "authentication; use a trusted reverse proxy with its own auth, or "
+        "prefer the loopback default (127.0.0.1)."
+    )
+
+
 @app.command()
 def serve(
     path: Annotated[Path, typer.Argument()] = Path("."),
@@ -2286,6 +2301,9 @@ def serve(
         allowed_roots=repo_root,
         clone_root=clones_dir,
     )
+    warning = _nonloopback_warning(host)
+    if warning:
+        console.print(warning, markup=False)
     try:
         server = make_server(workspace, host, port, allowed_host)
     except OSError as exc:
@@ -2334,6 +2352,9 @@ def desktop(
 
     root = path.resolve()
     policy(root)
+    warning = _nonloopback_warning(host)
+    if warning:
+        console.print(warning, markup=False)
     try:
         launch_desktop(
             root, host, port, allowed_host, repo_root, clones_dir, retention=retention
