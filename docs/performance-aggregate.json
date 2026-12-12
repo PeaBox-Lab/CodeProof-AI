@@ -1,0 +1,9 @@
+{
+  "projects": 6,
+  "files_per_project": 40,
+  "runs_per_level": 3,
+  "serial_seconds_median": 142.46,
+  "parallel4_seconds_median": 63.75,
+  "speedup": 2.23,
+  "note": "Synthetic fixture (syntax+ruff checks with findings); machine-specific wall time, not a guarantee for other check mixes."
+}

@@ -105,6 +105,7 @@ class WorkspaceFormat(str, Enum):
     json = "json"
     markdown = "markdown"
     html = "html"
+    sarif = "sarif"
 
 
 def policy(root: Path, config: Path | None = None):

@@ -123,6 +123,7 @@ codeproof scan . --json-summary           # one machine-readable JSON object on 
 codeproof scan . --plugin license --checks ruff,pytest,license
 codeproof projects . --json                # discover monorepo projects
 codeproof aggregate . --project api        # per-project scans + aggregate evidence
+codeproof aggregate . --jobs 4 --format sarif   # parallel projects + multi-run SARIF
 codeproof scan . --cache --jobs 2         # opt in to cached runs and parallel workers
 python scripts/benchmark_workers.py        # measure worker speedups offline
 codeproof cache                           # inspect / clear the result cache
@@ -230,7 +231,7 @@ suppressions:                # accepted findings: visible, but cannot block the 
 ## GitHub Action
 
 ```yaml
-- uses: PeaBox-Lab/CodeProof-AI@v2.0.0
+- uses: PeaBox-Lab/CodeProof-AI@v2.1.0
   with:
     preset: balanced
     # policy-pack: .github/codeproof-policy.json  # optional; excludes preset

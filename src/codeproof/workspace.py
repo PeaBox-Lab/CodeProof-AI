@@ -81,6 +81,7 @@ AGGREGATE_FORMATS = {
     "json": ("application/octet-stream", "json"),
     "markdown": ("text/markdown", "md"),
     "html": ("text/html", "html"),
+    "sarif": ("application/sarif+json", "sarif"),
 }
 
 # Workspace profiles are aliases over the CLI presets: tool selection is
@@ -574,6 +575,7 @@ class Workspace:
             report = aggregate_projects(base, names=names, jobs=jobs, cache=cache)
             destination = base / ".codeproof" / "reports"
             write_workspace_report(report, destination, "all")
+            write_workspace_report(report, destination, "sarif")
             with self.aggregate_lock:
                 if self.active_aggregate == id_:
                     self.aggregate_state = {

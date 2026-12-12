@@ -151,6 +151,12 @@ python scripts/check_packaging.py
   unchanged. `baseline verify` exits **0** on a valid baseline and **2** on
   invalid or changed input; `scan --baseline` with a missing/invalid file
   exits **2** before running checks. See [`baselines.md`](baselines.md).
+- `aggregate --jobs N` bounds total concurrency: above 1, projects scan
+  in parallel (checks within a project serial), order and first-error
+  semantics match the sequential loop. `aggregate --format sarif` writes a
+  multi-run SARIF document (explicit format, not part of `all`); the
+  workspace aggregate download offers the same formats. Score/gate math
+  is unchanged.
 - `codeproof fix` is the only writing command and is never invoked by
   scans: preview by default (writes nothing, exit **0**); `--apply`
   requires a clean git tree (or `--allow-dirty`, recorded in the receipt),

@@ -97,6 +97,22 @@ records the project name, relative path, policy source, weight, and the complete
 saved `ScanReport`. Report limitations repeat per-project caveats with a project
 prefix.
 
+## Parallel execution & SARIF (v2.1)
+
+`--jobs N` (CLI) / the workspace jobs selector is a **total concurrency
+budget**: with N > 1, up to N projects scan concurrently (checks within a
+project run serially, so subprocess pressure stays ≤ N), results keep
+manifest order, and the first error in project order propagates — exactly
+as the sequential loop behaved. `scripts/benchmark_aggregate.py` measures
+the fixture used for the v2.1 change (6 projects × 40 files: 142.5s →
+63.8s at jobs=4, 2.23×; 8 × 60: 2.71×); numbers are machine-specific.
+
+`codeproof aggregate . --format sarif` writes a multi-run SARIF 2.1.0
+document (one run per project, run-level `properties.project`/`path`),
+validated against the vendored schema in tests. SARIF is explicit-only
+(not part of `--format all`); the workspace aggregate download offers it
+alongside JSON/Markdown/HTML.
+
 ## Limits
 
 - A shared policy with root-relative `source_paths` may need to be copied into

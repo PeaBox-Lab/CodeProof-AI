@@ -1,6 +1,6 @@
 # CodeProof-AI — 10-Release Roadmap
 
-Current release: **2.0.0 — Reviewed fixes** (see v2.0 entry below; tag/release pending). Previous: 1.20.0 suppressions with reasons & expiry.
+Current release: **2.1.0 — Scale: parallel aggregate & aggregate SARIF** (see v2.1 entry below; tag/release pending). Previous: 2.0.0 reviewed fixes.
 
 ## Guiding principles
 
@@ -238,7 +238,14 @@ Full UX + structure audit (`docs/ui-redesign.md`), then an additive redesign of 
 - **Fix receipt** (`.codeproof/fix-receipt.json`, schema 1.0): applied diffs, before/after SHA-256, per-file failures, verification outcome, `allow_dirty` flag. Undo is `git checkout` (clean-tree precondition) or the receipt diffs.
 - Tests in `tests/test_v200_fix.py` including the CRLF corruption regression. Verified: 328 passed (1 skipped: Windows symlink), ruff/mypy clean, CI script gates pass. Version bumped to 2.0.0; tag/release remain maintainer steps.
 
-## Future roadmap (post-2.0)
+### v2.1.0 — Scale: parallel aggregate & aggregate SARIF — **delivered in working tree**
+
+- **Parallel monorepo aggregate:** `--jobs N` is now a total concurrency budget (projects in parallel, checks serial within a project when parallel, order preserved, first error in project order propagates). Measured with the new `scripts/benchmark_aggregate.py` harness before shipping: 6×40 fixture 142.5s → 63.8s at jobs=4 (**2.23×**), 8×60: 204.8s → 75.5s (**2.71×**), recorded in `docs/performance-aggregate.json`. Cache temp files are now process/thread-unique so concurrent saves cannot collide.
+- **Aggregate SARIF:** multi-run SARIF 2.1.0 (one run per project with `properties.project/path`), explicit `--format sarif` on CLI + workspace download (+ UI link), validated against the vendored schema. Not part of `--format all`, mirroring single-project SARIF.
+- **Benchmark-gated deferrals (documented, not silently dropped):** per-file cache granularity would require restructuring syntax/imports adapters into per-file sub-results with a new cache schema — the measured project-parallelism addresses the common monorepo-repeat-scan pain first; revisit with profile data from real large repos. Streaming HTML is deferred because report inputs are already policy-bounded (raw-output tails and findings caps bound peak memory independent of report size).
+- Tests in `tests/test_v210_scale.py` (serial/parallel equivalence, error-order determinism, concurrent-cache integrity, SARIF schema validation). Verified: 335 passed (1 skipped: Windows symlink), ruff/mypy clean, CI script gates pass. Version bumped to 2.1.0; tag/release remain maintainer steps.
+
+## Future roadmap (post-2.1)
 
 Direction from the 2026-12-12 audit: **stop adding surfaces; deepen the daily loop.**
 The engine and evidence model are mature; adoption mechanics were the gap.
@@ -259,9 +266,9 @@ Delivered: policy suppressions applied post-cache (findings never deleted), expi
 
 Delivered: `codeproof fix` (never during scan) with clean-tree precondition, expanded single-line F401 allowlist, receipt with diffs/hashes, Ruff re-verification, fail-closed drift handling. Follow-ups: workspace "apply" affordance behind the same consent machinery, broader allowlist only with the same evidence bar.
 
-### v2.1 candidate — Scale
+### v2.1 candidate — Scale — **delivered as v2.1.0 above (parallel aggregate + aggregate SARIF)**
 
-Parallel monorepo aggregate (existing ThreadPoolRunner), per-file cache granularity, aggregate SARIF, streaming HTML for very large reports. Gated on the existing benchmark harness showing a real need.
+Per-file cache granularity and streaming HTML deferred with rationale in the v2.1.0 entry: both are gated on measured need from real large repositories, not synthetic fixtures.
 
 ### Explicitly not on the roadmap
 

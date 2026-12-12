@@ -900,7 +900,7 @@ def test_http_projects_and_aggregate_use_same_engine_and_guards(mono_server):
     assert job["status"] == "complete"
     assert job["report"]["policy_passed"] is True
     assert [item["name"] for item in job["report"]["projects"]] == ["api"]
-    assert job["formats"] == ["json", "markdown", "html"]
+    assert job["formats"] == ["json", "markdown", "html", "sarif"]
 
     for fmt in ("json", "markdown", "html"):
         status, data, asset_headers = call(

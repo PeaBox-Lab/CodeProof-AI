@@ -306,21 +306,35 @@ def aggregate(
     if len(selected) > MAX_PROJECTS:
         raise ValueError(f"aggregate scans are limited to {MAX_PROJECTS} projects")
 
-    scanned: list[WorkspaceProjectReport] = []
-    for entry in selected:
+    if jobs is not None and not 1 <= jobs <= 8:
+        raise ValueError("jobs must be between 1 and 8")
+    workers = jobs if jobs is not None else 1
+
+    def scan_entry(entry) -> WorkspaceProjectReport:
         project = _safe_path(root, entry["path"], directory=True)
         source = _policy_source(root, project, entry.get("policy"))
         config = load(project, source)
-        result = scan(project, config, jobs=jobs, cache=cache)
-        scanned.append(
-            WorkspaceProjectReport(
-                name=entry["name"],
-                path=entry["path"],
-                policy_source=_label(root, source),
-                weight=float(entry.get("weight", 1)),
-                report=result,
-            )
+        # `jobs` is a total concurrency budget: with project-level
+        # parallelism the checks inside one project run serially, so the
+        # machine never sees workers squared subprocesses.
+        result = scan(project, config, jobs=1 if workers > 1 else jobs, cache=cache)
+        return WorkspaceProjectReport(
+            name=entry["name"],
+            path=entry["path"],
+            policy_source=_label(root, source),
+            weight=float(entry.get("weight", 1)),
+            report=result,
         )
+
+    if workers > 1 and len(selected) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=min(workers, len(selected))) as pool:
+            # map preserves project order; the first error in project order
+            # propagates, exactly as the sequential loop behaved.
+            scanned = list(pool.map(scan_entry, selected))
+    else:
+        scanned = [scan_entry(entry) for entry in selected]
 
     threshold = (
         float(spec.fail_under)
@@ -489,6 +503,26 @@ code,pre{{overflow-wrap:anywhere}}header{{margin-bottom:1rem}}.muted{{color:#536
 """
 
 
+def sarif(report: WorkspaceReport) -> dict[str, Any]:
+    """Merge per-project SARIF runs into one multi-run document.
+
+    Each project keeps its own SARIF run (tool driver + results) exactly
+    as the single-project exporter produces it, annotated with run-level
+    ``properties.project``/``path`` so code-scanning consumers can tell
+    projects apart. Findings are never deduplicated across projects.
+    """
+    from .reporting_sarif import sarif as project_sarif
+
+    runs = []
+    for item in report.projects:
+        run = project_sarif(item.report)["runs"][0]
+        properties = dict(run.get("properties") or {})
+        properties.update({"project": item.name, "path": item.path})
+        run["properties"] = properties
+        runs.append(run)
+    return {"version": "2.1.0", "runs": runs}
+
+
 def write(report: WorkspaceReport, out: Path, fmt: str) -> list[Path]:
     """Write aggregate reports with names distinct from single-project scans."""
     out.mkdir(parents=True, exist_ok=True)
@@ -504,5 +538,9 @@ def write(report: WorkspaceReport, out: Path, fmt: str) -> list[Path]:
     if fmt in {"all", "html"}:
         path = out / "codeproof-workspace-report.html"
         path.write_text(html(report), encoding="utf-8")
+        made.append(path)
+    if fmt == "sarif":
+        path = out / "codeproof-workspace-report.sarif"
+        path.write_text(json.dumps(sarif(report), indent=2) + "\n", encoding="utf-8")
         made.append(path)
     return made

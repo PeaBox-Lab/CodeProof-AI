@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 from . import __version__
@@ -173,7 +174,9 @@ def save_result(root: Path, key: str, result: CheckResult) -> None:
     directory = cache_dir(root)
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        temporary = directory / f"{key}.tmp"
+        # Unique per process/thread: parallel scans (check workers,
+        # parallel aggregates) must not share one temp path for equal keys.
+        temporary = directory / f"{key}.{os.getpid()}.{threading.get_ident()}.tmp"
         temporary.write_text(result.model_dump_json(), encoding="utf-8")
         temporary.replace(directory / f"{key}.json")
         # Keep disk usage bounded across long-lived repositories.
