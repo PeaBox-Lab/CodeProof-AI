@@ -308,6 +308,33 @@ def parse_findings_with_evidence(
                     )
                 )
             return parsed, {}
+        if name == "secrets" and isinstance(data, dict):
+            parsed = []
+            for path in sorted(_mapping(data.get("results"))):
+                for item in _list(_mapping(data.get("results")).get(path)):
+                    entry = _mapping(item)
+                    secret_type = _bounded_text(entry.get("type"), _MAX_TOOL_CODE)
+                    parsed.append(
+                        Finding(
+                            level="high",
+                            message=(
+                                f"Possible secret detected ({secret_type or 'unknown type'}); "
+                                "rotate the credential if it is real"
+                            ),
+                            path=_bounded_text(
+                                entry.get("filename") or path, _MAX_TOOL_PATH
+                            )
+                            or None,
+                            line=_location(entry.get("line_number")),
+                            rule=secret_type or None,
+                        )
+                    )
+            evidence = (
+                {"secrets_found": len(parsed), "scanner": "detect-secrets"}
+                if parsed
+                else {"scanner": "detect-secrets"}
+            )
+            return parsed, evidence
         if name == "pip-audit" and isinstance(data, dict):
             parsed = []
             for item in _list(data.get("dependencies")):
@@ -419,6 +446,11 @@ def _audit_manifest(root: Path) -> tuple[Path, str] | None:
     return None
 
 
+def audit_manifest(root: Path) -> tuple[Path, str] | None:
+    """Public wrapper used by SBOM generation (see sbom.py)."""
+    return _audit_manifest(root)
+
+
 def run(
     name: str,
     root: Path,
@@ -433,7 +465,7 @@ def run(
     if name == "imports":
         return imports(root, sources, timeout)
     if name == "coverage":
-        return coverage(root, sources, cfg)
+        return coverage(root, sources, cfg, tests, timeout, max_output_bytes)
     src = [x for x in sources if (root / x).exists()] or ["."]
     commands = {
         "ruff": ["ruff", "check", *src, "--output-format", "json"],
@@ -446,6 +478,7 @@ def run(
             "--tb=line",
         ],
         "bandit": ["bandit", "-r", *src, "-f", "json", "-q"],
+        "secrets": ["detect-secrets", "scan", "--all-files"],
         "semgrep": [
             "semgrep",
             "scan",
@@ -480,6 +513,16 @@ def run(
         "pytest": "-c",
         "bandit": "-c",
     }
+    if name == "secrets" and cfg:
+        return CheckResult(
+            name=name,
+            status=Status.unavailable,
+            command=cmd,
+            summary=(
+                "secrets config is not supported yet; remove checks.secrets.config "
+                "(detect-secrets baselines are planned for a future release)"
+            ),
+        )
     if name == "pip-audit" and cfg:
         return CheckResult(
             name=name,
@@ -549,7 +592,10 @@ def run(
             name=name,
             status=Status.unavailable,
             command=cmd,
-            summary=f"{cmd[0]} is not installed; install codeproof-ai[{'audit' if name == 'pip-audit' else 'checkers'}]",
+            summary=(
+                f"{cmd[0]} is not installed; install codeproof-ai["
+                f"{'audit' if name == 'pip-audit' else 'secrets' if name == 'secrets' else 'checkers'}]"
+            ),
         )
     started = time.perf_counter()
     try:
@@ -588,9 +634,12 @@ def run(
         )
         if cp.truncated:
             summary += f" (output limited to {max_output_bytes} bytes)"
+        # detect-secrets exits 0 even when it finds secrets, so findings
+        # themselves fail this check (every other JSON tool exits != 0).
+        failed = cp.returncode != 0 or (name == "secrets" and bool(findings))
         return CheckResult(
             name=name,
-            status=Status.passed if cp.returncode == 0 else Status.failed,
+            status=Status.failed if failed else Status.passed,
             command=cmd,
             duration_seconds=round(time.perf_counter() - started, 3),
             exit_code=cp.returncode,
@@ -710,13 +759,137 @@ def imports(
     )
 
 
-def coverage(root: Path, sources: list[str], cfg: str | None) -> CheckResult:
+def _coverage_threshold(cfg: str | None) -> tuple[float, bool] | None:
+    """Parse coverage config: ``[<threshold>]`` or ``run[:<threshold>]``.
+
+    Returns ``(threshold, generate)`` or None when the value is neither a
+    number nor the ``run`` form — an explicit unavailable beats silently
+    falling back to a default the policy never asked for.
+    """
+    if not cfg or not cfg.strip():
+        return 70.0, False
+    text = cfg.strip()
+    generate = False
+    if text == "run":
+        return 70.0, True
+    if text.startswith("run:"):
+        generate = True
+        text = text[4:].strip()
+        if not text:
+            return 70.0, True
+    try:
+        return float(text), generate
+    except ValueError:
+        return None
+
+
+def coverage(
+    root: Path,
+    sources: list[str],
+    cfg: str | None,
+    tests: list[str] | None = None,
+    timeout: int = 300,
+    max_output_bytes: int = 2_000_000,
+) -> CheckResult:
+    """Ingest coverage.xml, optionally generating it first (`run:` config).
+
+    Generation executes the test suite via ``coverage run -m pytest`` and
+    overwrites ``coverage.xml`` at the root; the workspace classes this
+    check as code-executing for exactly that reason. A non-zero generation
+    exit fails the check even when a (partial) report was produced, so
+    partial coverage can never masquerade as a pass.
+    """
     started = time.perf_counter()
+    parsed = _coverage_threshold(cfg)
+    if parsed is None:
+        return CheckResult(
+            name="coverage",
+            status=Status.unavailable,
+            duration_seconds=round(time.perf_counter() - started, 3),
+            summary=(
+                "Coverage config must be a threshold or run[:threshold]: "
+                f"{(cfg or '')[:120]}"
+            ),
+        )
+    threshold, generate = parsed
+    generation_evidence: dict[str, Any] = {}
+    generation_output = ""
+    if generate:
+        if not shutil.which("coverage"):
+            return CheckResult(
+                name="coverage",
+                status=Status.unavailable,
+                duration_seconds=round(time.perf_counter() - started, 3),
+                summary="coverage is not installed; install codeproof-ai[checkers]",
+            )
+        test_args = [x for x in (tests or []) if (root / x).exists()] or ["."]
+        gen_cmd = ["coverage", "run", "-m", "pytest", *test_args, "-q"]
+        try:
+            gen = run_bounded(
+                gen_cmd,
+                cwd=root,
+                timeout=timeout,
+                max_output_bytes=max_output_bytes,
+                env={**os.environ, "NO_COLOR": "1"},
+            )
+        except subprocess.TimeoutExpired:
+            return CheckResult(
+                name="coverage",
+                status=Status.error,
+                duration_seconds=round(time.perf_counter() - started, 3),
+                summary=f"Coverage generation timed out after {timeout}s",
+            )
+        except OSError as exc:
+            return CheckResult(
+                name="coverage",
+                status=Status.error,
+                duration_seconds=round(time.perf_counter() - started, 3),
+                summary=f"Coverage generation failed to start: {exc}",
+            )
+        generation_evidence = {
+            "generated": True,
+            "generation_exit_code": gen.returncode,
+            "generation_command": gen_cmd,
+        }
+        if gen.truncated:
+            generation_evidence["generation_output_truncated"] = True
+        generation_output = (gen.stdout or "") + (
+            "\n" + gen.stderr if gen.stderr else ""
+        )
+        # `coverage run` writes a data file, not XML: convert even when the
+        # test run failed, so partial coverage is ingested (and the check
+        # still fails on the generation exit code below).
+        try:
+            xml_run = run_bounded(
+                ["coverage", "xml", "-o", "coverage.xml"],
+                cwd=root,
+                timeout=timeout,
+                max_output_bytes=max_output_bytes,
+                env={**os.environ, "NO_COLOR": "1"},
+            )
+            generation_evidence["generation_xml_exit_code"] = xml_run.returncode
+            generation_output += (xml_run.stdout or "") + (
+                "\n" + xml_run.stderr if xml_run.stderr else ""
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            generation_evidence["generation_xml_exit_code"] = -1
     candidates = [root / "coverage.xml"]
     for src in sources:
         candidates.append(root / src / "coverage.xml")
     path = next((p for p in candidates if p.is_file()), None)
     if path is None:
+        if generate:
+            return CheckResult(
+                name="coverage",
+                status=Status.error,
+                duration_seconds=round(time.perf_counter() - started, 3),
+                summary=(
+                    f"Coverage generation (exit {generation_evidence.get('generation_exit_code')}) "
+                    "did not produce coverage.xml"
+                ),
+                evidence=generation_evidence,
+                raw_output=generation_output[-50000:] or None,
+            )
         return CheckResult(
             name="coverage",
             status=Status.unavailable,
@@ -741,12 +914,6 @@ def coverage(root: Path, sources: list[str], cfg: str | None) -> CheckResult:
         branch_rate = 0.0
     lines_valid = int(root_el.get("lines-valid", "0") or 0)
     lines_covered = int(root_el.get("lines-covered", "0") or 0)
-    threshold = 70.0
-    if cfg:
-        try:
-            threshold = float(cfg)
-        except ValueError:
-            pass
     findings = []
     for cls in root_el.iter("class"):
         filename = cls.get("filename")
@@ -765,11 +932,19 @@ def coverage(root: Path, sources: list[str], cfg: str | None) -> CheckResult:
             )
     findings = findings[:20]
     passed = line_rate * 100 >= threshold
+    summary = f"Line coverage {line_rate * 100:.1f}%, branch coverage {branch_rate * 100:.1f}%"
+    if generate:
+        generation_exit = generation_evidence.get("generation_exit_code")
+        summary += f"; generated via coverage run (exit {generation_exit})"
+        if generation_exit != 0:
+            # Partial coverage from a crashed/interrupted test run must not
+            # pass on the strength of whatever lines happened to execute.
+            passed = False
     return CheckResult(
         name="coverage",
         status=Status.passed if passed else Status.failed,
         duration_seconds=round(time.perf_counter() - started, 3),
-        summary=f"Line coverage {line_rate * 100:.1f}%, branch coverage {branch_rate * 100:.1f}%",
+        summary=summary,
         findings=findings,
         evidence={
             "line_rate": line_rate,
@@ -778,5 +953,7 @@ def coverage(root: Path, sources: list[str], cfg: str | None) -> CheckResult:
             "lines_valid": lines_valid,
             "threshold": threshold,
             "files_below_threshold": len(findings),
+            **generation_evidence,
         },
+        raw_output=generation_output[-50000:] or None,
     )

@@ -26,8 +26,12 @@ from .config import (
 from .files import EXCLUDED
 from .models import CheckResult
 
+# Coverage is deliberately not cacheable: ingest is a single cheap XML
+# parse, and generation mode must always run fresh (it executes tests and
+# rewrites coverage.xml). Secrets scans whole-tree file sets the workspace
+# fingerprint does not fully cover, so they always run fresh too.
 CACHEABLE = frozenset(
-    {"syntax", "imports", "ruff", "format", "mypy", "pytest", "bandit", "coverage"}
+    {"syntax", "imports", "ruff", "format", "mypy", "pytest", "bandit"}
 )
 MAX_HASH_BYTES = 8 * 1024 * 1024
 MAX_ENTRIES = 200

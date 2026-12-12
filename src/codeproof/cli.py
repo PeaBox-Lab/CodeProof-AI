@@ -1236,6 +1236,59 @@ def cache_command(
 
 
 @app.command()
+def sbom(
+    path: Annotated[Path, typer.Argument(help="Repository directory")] = Path("."),
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output",
+            help="SBOM file to write (default: .codeproof/reports/codeproof-sbom.cyclonedx.json)",
+        ),
+    ] = None,
+):
+    """Generate a CycloneDX SBOM from the repository lockfile via pip-audit.
+
+    Uses the same lockfile reading as the dependency audit and never falls
+    back to the ambient environment. Generation does not gate on
+    vulnerabilities: pip-audit may exit non-zero when it finds some, but
+    the SBOM is still written. pip-audit may consult the vulnerability
+    database (network), matching the dependency-audit check.
+    """
+    from .sbom import generate_sbom
+
+    root = path.resolve()
+    if not root.is_dir():
+        raise typer.BadParameter(f"Repository directory does not exist: {root}")
+    cfg = policy(root)
+    try:
+        result = generate_sbom(root, cfg.timeout_seconds, cfg.max_output_bytes)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    destination = (
+        output.resolve()
+        if output is not None
+        else root / ".codeproof/reports/codeproof-sbom.cyclonedx.json"
+    )
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(
+            json.dumps(result["sbom"], indent=2) + "\n", encoding="utf-8"
+        )
+    except OSError as exc:
+        raise typer.BadParameter(f"Cannot write SBOM: {exc}") from exc
+    console.print(
+        f"SBOM: {destination} · {result['components']} component(s) "
+        f"from {result['manifest']}",
+        markup=False,
+    )
+    if result["truncated"]:
+        console.print(
+            "Note: pip-audit output was bounded; the SBOM may be incomplete.",
+            markup=False,
+        )
+
+
+@app.command()
 def export(
     report: Annotated[
         Path, typer.Argument(help="Saved codeproof-report.json to render")

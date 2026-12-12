@@ -14,6 +14,8 @@ mypy==1.20.2
 bandit==1.9.4
 semgrep==1.184.0
 pip-audit==2.10.1
+coverage==7.18.0
+detect-secrets==1.5.0
 types-PyYAML==6.0.12.20261103
 build==1.6.1
 hatchling==1.33.0

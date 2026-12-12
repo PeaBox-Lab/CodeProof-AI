@@ -34,16 +34,21 @@ TOOL_INFO = {
         "Audits dependency lockfiles against vulnerability services",
         "audit",
     ),
+    "secrets": (
+        "Secrets",
+        "Scans files for likely credentials with detect-secrets; findings carry no secret values",
+        "secrets",
+    ),
     "coverage": (
         "Coverage",
-        "Ingests coverage.xml (Cobertura) line and branch rates",
-        None,
+        "Ingests coverage.xml (Cobertura) rates; config 'run[:threshold]' generates it first",
+        "checkers",
     ),
 }
 
 # Checks whose executable differs from the check name (doctor, version probes
 # and availability checks all resolve through this one mapping).
-TOOL_EXECUTABLES = {"format": "ruff"}
+TOOL_EXECUTABLES = {"format": "ruff", "secrets": "detect-secrets"}
 
 
 def tool_executable(name: str) -> str:
@@ -317,7 +322,13 @@ PRESETS: dict[str, dict] = {
     "security": {
         "label": "Security review",
         "description": "Security patterns and dependency advisories.",
-        "weights": {"syntax": 10, "bandit": 30, "semgrep": 30, "pip-audit": 30},
+        "weights": {
+            "syntax": 10,
+            "bandit": 25,
+            "semgrep": 25,
+            "pip-audit": 25,
+            "secrets": 15,
+        },
         "required": ["bandit"],
         "fail_under": 70,
         "severity_gate": "high",

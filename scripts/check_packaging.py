@@ -31,6 +31,7 @@ REQUIRED_ASSETS = {
     "codeproof/monorepo.py",
     "codeproof/policy_packs.py",
     "codeproof/repositories.py",
+    "codeproof/sbom.py",
     "codeproof/web/app.css",
     "codeproof/web/app.js",
     "codeproof/web/index.html",

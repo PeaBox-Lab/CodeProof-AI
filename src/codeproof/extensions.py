@@ -528,7 +528,11 @@ def register_builtins(registry: AdapterRegistry) -> None:
                 install_extra=extra,
                 cacheable=name in CACHEABLE,
                 network=name in {"semgrep", "pip-audit"},
-                executes_code=name in {"imports", "pytest", "mypy", "pip-audit"},
+                # Coverage generation (`run:` config) executes the test
+                # suite, so consent treats the check as executing even
+                # though plain coverage.xml ingest does not.
+                executes_code=name
+                in {"imports", "pytest", "mypy", "pip-audit", "coverage"},
                 runner=partial(run_builtin, name),
                 available=partial(builtin_available, name, extra),
                 version=partial(builtin_version, name),

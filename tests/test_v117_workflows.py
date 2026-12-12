@@ -303,8 +303,10 @@ def test_tool_flags_come_from_registry():
     assert _tool_flags("pytest") == (True, False)
     assert _tool_flags("pip-audit") == (True, True)
     assert _tool_flags("ruff") == (False, False)
-    # coverage only parses an existing coverage.xml; it executes no repo code.
-    assert _tool_flags("coverage") == (False, False)
+    # Since v1.18 coverage generation (`run:` config) executes the test
+    # suite, consent treats the check as executing even though plain
+    # coverage.xml ingest does not (see test_v118_workflows.py).
+    assert _tool_flags("coverage") == (True, False)
     assert _tool_flags("not-a-tool") == (False, False)
 
 

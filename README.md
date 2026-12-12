@@ -74,7 +74,9 @@ you run it. There are no automatic fixes.
 | Pre-commit feedback | `codeproof scan . --preset fast` | Fast static checks, no test execution |
 | PR verification | `codeproof scan . --preset balanced --format all` | Score, gates, HTML/JSON/Markdown reports |
 | Release gate | `codeproof scan . --preset strict --format sarif` | Coverage-aware policy, severity gate, SARIF |
-| Security review | `codeproof scan . --preset security` | Bandit, Semgrep, dependency advisories |
+| Security review | `codeproof scan . --preset security` | Bandit, Semgrep, dependency advisories, secret scan |
+| Generate coverage evidence | `codeproof scan . --checks coverage --preset strict` with `checks.coverage.config: "run:80"` | Runs `coverage run -m pytest`, then ingests the generated `coverage.xml` |
+| Export an SBOM | `codeproof sbom .` | CycloneDX JSON from the lockfile via pip-audit |
 | Repeat scans on a large repo | `codeproof scan . --cache` | Reuses deterministic results; never caches network-backed checks |
 | Feedback while you edit | `codeproof watch . --preset fast` | Re-runs the scan after debounced file changes until Ctrl+C |
 | Block bad commits | `codeproof hook install` | Managed pre-commit block; refuses to overwrite your own hook |
@@ -142,6 +144,7 @@ codeproof hook status                     # also: hook uninstall
 codeproof baseline create .codeproof/reports/codeproof-report.json
 codeproof baseline verify .codeproof-baseline.json
 codeproof scan . --baseline .codeproof-baseline.json   # ratchet: gate on new findings only
+codeproof sbom .                        # CycloneDX SBOM from lockfile (pip-audit, [audit] extra)
 codeproof inventory .                     # public symbols (not coverage)
 codeproof generate-tests . --output tests/generated
 ```
@@ -201,7 +204,7 @@ test_paths: [tests]
 checks:
   ruff: {weight: 20}
   pytest: {weight: 40}
-  coverage: {enabled: true, weight: 10, config: "80"}
+  coverage: {enabled: true, weight: 10, config: "80"}   # or "run:80" to generate coverage.xml via coverage run -m pytest first
   semgrep: {config: p/python}
   # ruff: {config: ruff.toml}   # contained local config files are honored for ruff, format, mypy, pytest, bandit
 ```
@@ -219,7 +222,7 @@ checks:
 ## GitHub Action
 
 ```yaml
-- uses: PeaBox-Lab/CodeProof-AI@v1.17.0
+- uses: PeaBox-Lab/CodeProof-AI@v1.18.0
   with:
     preset: balanced
     # policy-pack: .github/codeproof-policy.json  # optional; excludes preset
