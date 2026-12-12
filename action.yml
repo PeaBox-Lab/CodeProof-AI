@@ -70,7 +70,7 @@ runs:
       with:
         sarif_file: ${{ inputs.path }}/.codeproof/reports/codeproof-report.sarif
     - if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: codeproof-report
         path: "${{ inputs.path }}/.codeproof/reports/"
