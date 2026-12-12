@@ -17,6 +17,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_ASSETS = {
     "codeproof/advice.py",
+    "codeproof/baseline.py",
+    "codeproof/hooks.py",
+    "codeproof/watch.py",
     "codeproof/desktop.py",
     "codeproof/report_template.html",
     "codeproof/schemas/sarif-2.1.0.json",

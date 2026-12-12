@@ -2,6 +2,10 @@
 
 # CodeProof AI — repository audit and delivery roadmap
 
+> Historical audit from the v0.2 baseline. The canonical delivery history
+> and the forward-looking roadmap now live in [`../ROADMAP.md`](../ROADMAP.md);
+> engineering findings live in [`audit.md`](audit.md).
+
 ## Product direction
 
 CodeProof is a local Python CLI and reusable GitHub Action. Its strongest use cases are developer preflight checks, CI policy gates, and portable evidence for code review. Keep the local CLI as the execution engine and make its reports useful to maintainers before introducing a hosted product. A score summarizes configured checks; it cannot establish correctness or replace behavioral tests.

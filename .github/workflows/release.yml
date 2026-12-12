@@ -1,0 +1,59 @@
+name: Release
+
+# Publishes to PyPI via trusted publishing when a version tag is pushed.
+# One-time setup on pypi.org: add this repository/workflow as a trusted
+# publisher for the codeproof-ai project (no stored PyPI token needed).
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build tooling
+        run: python -m pip install --upgrade "pip==25.0.1" "build==1.6.1"
+      - name: Verify tag matches package version
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+
+          version = re.search(
+              r'__version__\s*=\s*["\']([^"\']+)',
+              Path("src/codeproof/__init__.py").read_text(encoding="utf-8"),
+          ).group(1)
+          tag = "${{ github.ref_name }}".removeprefix("v")
+          if tag != version:
+              raise SystemExit(f"tag v{tag} does not match package version {version}")
+          print(f"release version {version} verified")
+          PY
+      - name: Build wheel and sdist
+        run: python -m build
+      - name: Packaging smoke test
+        run: python scripts/check_packaging.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write  # trusted publishing (OIDC), no PyPI token secret
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

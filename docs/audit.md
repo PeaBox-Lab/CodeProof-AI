@@ -71,3 +71,25 @@ Recommended scaling sequence:
 - The v0.7 accessibility work targets WCAG 2.2 AA patterns in core flows (labels, focus, live regions, captions, contrast, reduced motion) and is checked by automated tests. It is not a formal conformance audit or a substitute for manual screen-reader testing. Translations cover UI chrome; tool names, diagnostics and report evidence stay verbatim to preserve meaning.
 - Plugins are installed package code. CodeProof resolves only explicitly named entry points, but an installed adapter has the privileges of the scan process. The contract cannot guarantee plugin correctness, safety, or determinism; `cacheable` is an opt-in promise by the author. Worker speedups from `scripts/benchmark_workers.py` measure simulated I/O only and are not guarantees for real checkers.
 - `requirements/ci.txt` pins direct dependencies, not the complete transitive graph; pip resolves markers per Python version. Compatibility fixtures cover pinned versions and common output shapes, not every historical checker release. A broken adapter is contained as `error` evidence, but a malicious plugin still runs with scan-process privileges.
+
+## Addendum — 2026-12-12 audit & v1.16 build slice
+
+Scope: full re-audit of `src/codeproof`, `tests`, `scripts`, workflows, packaging and docs, followed by fixes and the first daily-driver features. Headline: engineering quality remains high; the gaps were **release mechanics** and **adoption mechanics**, not engine quality.
+
+| Priority | Finding | Status |
+|---|---|---|
+| P0 | Version drift: v1.7–v1.15 candidates shipped under `1.6.0`; no v1.x tags; README Action pin `@v1.6.0` dangling; no publish workflow | **Fixed in tree:** version consolidated at `1.16.0`, README pin updated, `release.yml` (trusted publishing) added. Tag + one-time pypi.org trusted-publisher setup remain maintainer steps. |
+| P0 | `quickstart` scanned with the preset even when `.codeproof.yml` existed (message claimed otherwise) | **Fixed:** existing policy wins over `--preset`; `--force` regenerates. |
+| P0 | Action + Dockerfile installed only `[checkers]`; pip-audit (`[audit]`) silently unavailable in the security preset | **Fixed:** both install `[checkers,audit]`; Dockerfile also gained `.dockerignore`, non-root user. |
+| P1 | `_TailBuffer.feed` discarded oversized chunks whole, potentially emptying small-limit buffers (version/git/clone output) | **Fixed + regression test:** chunks keep their tail. |
+| P1 | No adoption ratchet for legacy repos (fix-everything or disable checks wholesale) | **Delivered:** finding baselines (`baseline create/verify/inspect`, `scan --baseline`, policy `baseline:`) — existing findings visible but severity-gate-neutral; new findings block. |
+| P1 | No formatter check, watch mode, or pre-commit integration despite "pre-commit" preset marketing | **Delivered:** opt-in `format` built-in (check→`ruff` executable mapping), `codeproof watch`, `codeproof hook install/status/uninstall` (refuses unmanaged hooks), `.pre-commit-hooks.yaml`. |
+| P2 | No way to filter a saved report or see score trend without the GUI | **Delivered:** `codeproof findings` (tool/severity/rule/path/message filters, JSON) and `codeproof trend` (history sparkline/delta). |
+| P2 | `checks.<tool>.config` silently ignored for ruff/mypy/pytest/bandit | **Deferred to v1.17** (see `ROADMAP.md` future section): wire with the same containment validation Semgrep already has. |
+| P2 | Doctor had a dead-code tautology (`path = None if extra is not None else None`) | **Fixed** while adding the executable mapping. |
+| P3 | Workspace scan repo-switch race (policy loaded before lock; root read at thread time) | **Noted, not fixed in this slice.** Aggregate path already captures its base correctly; apply the same capture to `start()`/`_execute`. Tracked for v1.17 hardening. |
+| P3 | `serve --host 0.0.0.0` exposes the token-bearing workspace remotely with no warning | **Noted.** Loopback default is safe; a non-loopback bind should warn or require an explicit flag. Tracked for v1.17 hardening. |
+
+New limits introduced honestly: `watch` polling is mtime-based (same-second same-size edits can be missed on coarse filesystems; the debounce window absorbs bursts); the `format` parser accepts both ruff output shapes but findings are per-file (no line-level diff in findings — the diff lives in bounded `raw_output`); baseline identity inherits compare's message-sensitive heuristic, so rewording a flagged line makes it `new` (fail-safe direction).
+
+Verification for this slice: `pytest -q` — **265 passed**; `ruff check` and `ruff format --check` clean (including under the CI-pinned ruff 0.17.4); `mypy src/codeproof` clean (26 files, with types-PyYAML installed); `check_sarif.py`, `check_viewer.py`, `check_i18n.py`, `check_a11y.py`, `check_packaging.py` all pass. A watch-loop test initially depended on filesystem timestamp resolution and could spin under a fake clock; it now uses size-differing writes plus a fail-fast guard.

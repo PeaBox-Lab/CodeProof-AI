@@ -1,6 +1,6 @@
 # CodeProof-AI — 10-Release Roadmap
 
-Current release: **1.6.0 — Switchable local workspace** (validated local folders and public GitHub cloning from the UI, plus v0.2–v1.5 foundations).
+Current release: **1.16.0 — Consolidation & daily-driver workflows** (v1.7–v1.15 candidates consolidated under one version, plus the developer loop below; tag/release pending — see v1.16.0 entry). Previous release line: 1.6.0 switchable local workspace.
 
 ## Guiding principles
 
@@ -183,6 +183,53 @@ Current release: **1.6.0 — Switchable local workspace** (validated local folde
 - `docs/performance.json` and `docs/performance.md` are regenerated and document the measurements, synthetic scope and honest limits; `docs/audit.md` and `docs/roadmap.md` no longer overclaim what was measured.
 - Stale GA, extension, workspace and SARIF dependency wording is corrected without changing policy-pack, plugin, normalization or `jsonschema` contracts. A CLI compare regression now covers `rules_changed` in both text and JSON, closing the uncovered execution-condition notice claim.
 - 237 passing tests; Ruff, mypy, `node --check`, SARIF/viewer/i18n/accessibility/packaging checks and YAML parsing pass. The package version remains 1.6.0; no release, tag or commit was created for this candidate.
+
+### v1.16.0 — Consolidation & daily-driver workflows — **delivered in working tree**
+
+Full codebase audit (2026-12-12, `docs/audit.md` addendum) followed by the first build slice: make CodeProof part of the loop developers already run — edit → check → commit → ratchet.
+
+- **Version consolidation:** `__init__.py` + `pyproject.toml` bumped 1.6.0 → 1.16.0 so the v1.7–v1.15 candidates carry one honest version; README Action example now points at `@v1.16.0`; `.github/workflows/release.yml` added (tag-triggered wheel/sdist build, packaging smoke, PyPI trusted publishing — one-time trusted-publisher setup on pypi.org, no stored token). Tagging/pushing the release is a maintainer step.
+- **Audit bug fixes:** `quickstart` no longer silently scans with a preset when `.codeproof.yml` exists — the checked-in policy wins and the message says so (`--force` regenerates); the GitHub Action and Dockerfile now install `[checkers,audit]` so the security preset's pip-audit evidence is no longer silently unavailable; `_TailBuffer.feed` keeps the tail of a single oversized chunk instead of discarding it whole (regression-tested); Dockerfile hygiene (`.dockerignore`, non-root user, `--no-cache-dir`).
+- **New built-in `format` check** (`ruff format --check`, read-only): registered via `TOOL_INFO` like `coverage`/`pip-audit` (opt-in, presets/defaults unchanged), with a check→executable mapping (`format` → `ruff`) shared by doctor, version probes and availability; both old (`Would reformat:`) and new (`unformatted:` + location) ruff output shapes parse into bounded findings; cacheable; advice suggests `ruff format --check` only (never a rewriting command).
+- **`codeproof watch`** — debounced polling re-scans on source/test changes (stdlib only, bounded snapshot via the shared traversal exclusions); immediate first scan, `--preset`/`--checks`/`--format`, `--max-runs` for scripts; exits 0 on Ctrl+C/max-runs (feedback loop, not a gate — documented).
+- **`codeproof hook install/status/uninstall`** — managed pre-commit block (`--preset fast` default) that refuses to overwrite an unmanaged hook and prints a paste-in snippet instead; reinstall updates only the block; uninstall removes only the block. Plus `.pre-commit-hooks.yaml` for the pre-commit framework.
+- **`codeproof baseline create/inspect/verify` + `scan --baseline` / policy `baseline:`** — the adoption ratchet: baselined findings (stable compare identity) stay visible but cannot block the severity gate; only `new` findings block. Checksum-verified (not a signature), bounded (20k entries/4 MB), fail-fast exit 2 before scanning, SARIF `baselineState`, execution-context digest so `compare` notices baseline changes. See `docs/baselines.md`.
+- **`codeproof findings`** (filter a saved report by tool/severity/rule/path/message, text or `--json` without rerunning) and **`codeproof trend`** (workspace-history score sparkline + delta, text or `--json`) — both read-only inspection commands.
+- New tests: `tests/test_daily_workflow.py`, `tests/test_baseline_gate.py`, tail-buffer regression in `tests/test_performance.py`; packaging asset list extended (`baseline.py`, `hooks.py`, `watch.py`). Verified in working tree: 265 passed, Ruff check/format clean (also under the CI-pinned ruff 0.17.4), mypy clean, SARIF/viewer/i18n/a11y/packaging scripts pass.
+
+## Future roadmap (post-1.16)
+
+Direction from the 2026-12-12 audit: **stop adding surfaces; deepen the daily loop.**
+The engine and evidence model are mature; adoption mechanics were the gap.
+
+### v1.17 candidate — Config wiring & scriptable scans
+
+- Wire `checks.<tool>.config` through ruff (`--config`), mypy (`--config-file`), pytest (`-c`) and bandit (`-c`) with the same containment validation Semgrep already has. Today the field is silently ignored for those tools (audit B-5) — a silent no-op policy is the worst config bug class.
+- `scan --quiet` / `scan --json` stdout summary (machine-readable result line; report files still written) for pre-commit/CI scripting.
+- `scan --changed` execution scoping: static checks run on changed `.py` files only (via the existing `changes.git_changes`), test execution excluded with a stated limitation — saves real time on large repos.
+- Unify workspace PROFILES vs CLI PRESETS vocabulary (aliases), and the three consent-flag definitions into one source of truth.
+
+### v1.18 candidate — Coverage generation, SBOM, secrets
+
+- Coverage *generation* mode (`coverage run -m pytest` then existing ingestion) under the workspace's existing execution consent; CodeProof still measures nothing itself.
+- SBOM export (`export --format cyclonedx` from the materialized audit requirements).
+- Optional built-in secrets scan adapter (gitleaks/detect-secrets when installed; default-off except the security preset; network-free).
+
+### v1.19 candidate — Suppressions with reasons
+
+Per-finding suppressions `{tool, rule, path, reason, expires}` in policy (`.codeproofignore`-style entries), applied after cache like the baseline; suppressed findings listed separately (never deleted), expiry surfaced in `next`; `insights` may *draft* an entry (never writes policy). Builds directly on the v1.16 baseline machinery.
+
+### v2.0 candidate — Reviewed fixes
+
+Explicit `codeproof fix` (never during scan): clean-git-tree precondition, allowlist beyond single-line F401, `.codeproof/fix-receipt.json` with applied diffs, re-run of affected checks, fail-closed on drift. Deliberately late: fix-vs-suppress needs the v1.19 UX first.
+
+### v2.1 candidate — Scale
+
+Parallel monorepo aggregate (existing ThreadPoolRunner), per-file cache granularity, aggregate SARIF, streaming HTML for very large reports. Gated on the existing benchmark harness showing a real need.
+
+### Explicitly not on the roadmap
+
+Hosted multi-tenant service (needs identity/queue/residency design + proven demand), model-backed chat/fixes (needs provider/consent/citation/cost design), and auto-applying fixes during scan (violates the evidence ethos). Release mechanics for all of the above: tag `v<version>` → `release.yml` trusted publishing (one-time pypi.org setup), then update the README Action pin.
 
 ## Status notes
 

@@ -1,10 +1,12 @@
 import hashlib
 import json
+from collections.abc import Iterator
 from html import escape
 from pathlib import Path
 from typing import Any
 
 from .advice import actions_for
+from .config import normalize_severity
 from .models import Finding, ScanReport, Status, normalize_execution_context
 
 
@@ -32,6 +34,7 @@ def migrate_report(data: str | dict) -> dict:
         report.setdefault("execution_context", {})
         report.setdefault("policy", None)
         report.setdefault("policy_pack", None)
+        report.setdefault("baseline", None)
     elif version != "1.1":
         raise ValueError(f"Unsupported report schema: {version}")
     return report
@@ -40,6 +43,69 @@ def migrate_report(data: str | dict) -> dict:
 def report_from_json(data: str | dict) -> ScanReport:
     """Validate a stored report, migrating older schema versions in memory."""
     return ScanReport.model_validate(migrate_report(data))
+
+
+_SPARKLINE = "▁▂▃▄▅▆▇█"
+
+
+def sparkline(values: list[float]) -> str:
+    """Render a one-line relative sparkline for a chronological score series."""
+    if not values:
+        return ""
+    low, high = min(values), max(values)
+    if high == low:
+        return _SPARKLINE[0] * len(values)
+    span = high - low
+    return "".join(
+        _SPARKLINE[min(7, max(0, int((value - low) / span * 7)))] for value in values
+    )
+
+
+def filter_findings(
+    report: ScanReport,
+    *,
+    tool: str | None = None,
+    severity: str | None = None,
+    rule: str | None = None,
+    path_contains: str | None = None,
+    contains: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return saved findings matching every supplied filter (read-only).
+
+    Severity matching uses the canonical vocabulary, so ``--severity major``
+    and ``--severity high`` select the same findings. Messages are bounded
+    here so a hostile or plugin-produced report cannot flood a terminal.
+    """
+    wanted_level = normalize_severity(severity) if severity else None
+    wanted_path = path_contains.replace("\\", "/") if path_contains else None
+    wanted_text = contains.lower() if contains else None
+    matched: list[dict[str, Any]] = []
+    for result in report.results:
+        if tool and result.name != tool:
+            continue
+        for finding in result.findings:
+            level = normalize_severity(finding.level)
+            if wanted_level and level != wanted_level:
+                continue
+            if rule and finding.rule != rule:
+                continue
+            path = (finding.path or "").replace("\\", "/")
+            if wanted_path and wanted_path not in path:
+                continue
+            if wanted_text and wanted_text not in finding.message.lower():
+                continue
+            matched.append(
+                {
+                    "tool": result.name,
+                    "level": finding.level,
+                    "severity": level,
+                    "rule": finding.rule,
+                    "path": finding.path,
+                    "line": finding.line,
+                    "message": finding.message[:500],
+                }
+            )
+    return matched
 
 
 def finding_identity(tool: str, finding: Finding) -> str:
@@ -54,10 +120,15 @@ def finding_identity(tool: str, finding: Finding) -> str:
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
-def _comparison_entries(report: ScanReport) -> dict[str, dict[str, Any]]:
-    entries: dict[str, dict[str, Any]] = {}
+def iter_finding_identities(results) -> Iterator[tuple[str, str, Finding]]:
+    """Yield ``(identity, tool, finding)`` in report order with occurrence suffixes.
+
+    This single ordering is load-bearing: comparison, baselines and gate
+    marking must all agree on which occurrence of a repeated finding is
+    which, so every consumer iterates through here.
+    """
     occurrences: dict[str, int] = {}
-    for check in report.results:
+    for check in results:
         for finding in check.findings:
             fingerprint = finding_identity(check.name, finding)
             # Repeated identical findings would otherwise overwrite each other.
@@ -66,15 +137,21 @@ def _comparison_entries(report: ScanReport) -> dict[str, dict[str, Any]]:
             index = occurrences.get(fingerprint, 0)
             occurrences[fingerprint] = index + 1
             identity = fingerprint if index == 0 else f"{fingerprint}#{index}"
-            entries[identity] = {
-                "identity": identity,
-                "tool": check.name,
-                "level": finding.level,
-                "rule": finding.rule,
-                "path": finding.path,
-                "line": finding.line,
-                "message": finding.message,
-            }
+            yield identity, check.name, finding
+
+
+def _comparison_entries(report: ScanReport) -> dict[str, dict[str, Any]]:
+    entries: dict[str, dict[str, Any]] = {}
+    for identity, tool, finding in iter_finding_identities(report.results):
+        entries[identity] = {
+            "identity": identity,
+            "tool": tool,
+            "level": finding.level,
+            "rule": finding.rule,
+            "path": finding.path,
+            "line": finding.line,
+            "message": finding.message,
+        }
     return entries
 
 
@@ -219,7 +296,7 @@ def markdown(report: ScanReport, baseline: ScanReport | None = None) -> str:
                 text += f"\n- {cell(finding.rule or finding.level)} · {cell(location)}: {cell(finding.message)}"
     context = normalize_execution_context(report.execution_context)
     provenance = ""
-    if report.source_revision or report.tool_versions or context:
+    if report.source_revision or report.tool_versions or context or report.baseline:
         provenance = "\n\n## Provenance\n"
         if report.source_revision:
             provenance += f"- Source revision: `{report.source_revision}`\n"
@@ -231,9 +308,15 @@ def markdown(report: ScanReport, baseline: ScanReport | None = None) -> str:
             provenance += f"- Platform: {cell(context['platform'])}\n"
         for name, digest in sorted(context.get("rule_digests", {}).items()):
             provenance += f"- {cell(name)} rule digest: `{cell(digest)}`\n"
-    comparison = (
-        _markdown_comparison(report, baseline) if baseline is not None else ""
-    )
+        if isinstance(report.baseline, dict) and report.baseline:
+            baseline_info = report.baseline
+            provenance += (
+                f"- Baseline: {cell(baseline_info.get('source', 'baseline'))} "
+                f"(sha256:{cell(str(baseline_info.get('baseline_sha256', ''))[:16])}...) · "
+                f"{baseline_info.get('existing', 0)} existing / {baseline_info.get('new', 0)} new · "
+                "checksum only, not a signature\n"
+            )
+    comparison = _markdown_comparison(report, baseline) if baseline is not None else ""
     return (
         text
         + provenance
@@ -432,6 +515,10 @@ def sarif(report: ScanReport):
                 "level": level,
                 "message": {"text": finding.message},
             }
+            if finding.baseline_state == "existing":
+                item["baselineState"] = "unchanged"
+            elif finding.baseline_state == "new":
+                item["baselineState"] = "new"
             if finding.path:
                 original = Path(finding.path)
                 path: Path | None = None

@@ -43,6 +43,14 @@ class _TailBuffer:
         if not chunk:
             return
         self.total += len(chunk)
+        if len(chunk) >= self.limit:
+            # A single oversized chunk keeps only its tail. Dropping whole
+            # chunks here could otherwise empty a small-limit buffer (for
+            # example a 4096-byte version probe fed one 8192-byte read).
+            self._parts = deque([chunk[-self.limit :]])
+            self._size = self.limit
+            self.truncated = self.total > self.limit
+            return
         self._parts.append(chunk)
         self._size += len(chunk)
         while self._size > self.limit:

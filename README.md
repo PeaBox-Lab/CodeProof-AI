@@ -76,6 +76,11 @@ you run it. There are no automatic fixes.
 | Release gate | `codeproof scan . --preset strict --format sarif` | Coverage-aware policy, severity gate, SARIF |
 | Security review | `codeproof scan . --preset security` | Bandit, Semgrep, dependency advisories |
 | Repeat scans on a large repo | `codeproof scan . --cache` | Reuses deterministic results; never caches network-backed checks |
+| Feedback while you edit | `codeproof watch . --preset fast` | Re-runs the scan after debounced file changes until Ctrl+C |
+| Block bad commits | `codeproof hook install` | Managed pre-commit block; refuses to overwrite your own hook |
+| Adopt on a legacy repo | `codeproof baseline create REPORT.json` then `codeproof scan . --baseline .codeproof-baseline.json` | Existing findings stay visible but cannot block the severity gate; new ones still can |
+| Inspect a saved report | `codeproof findings REPORT.json --severity high --tool ruff` | Filtered findings from a saved report, no rerun |
+| See the trend | `codeproof trend .` | Score sparkline and delta from workspace history |
 | Review only what changed | `codeproof changed .` | Findings on lines touched by a local git diff |
 | Turn a report into a to-do list | `codeproof next .codeproof/reports/codeproof-report.json` | Prioritized actions with evidence and copyable commands |
 | Get guided fix steps | `codeproof insights report.json --root .` | Evidence-cited steps and safe, review-only diff drafts |
@@ -126,11 +131,19 @@ codeproof next report.json --json          # deterministic, evidence-backed to-d
 codeproof insights report.json --root .    # evidence-cited guidance + safe diff drafts
 codeproof history . --format csv           # export local run history
 codeproof annotate report.json --summary "$GITHUB_STEP_SUMMARY"
+codeproof findings report.json --severity high --tool ruff --json  # filter saved findings
+codeproof trend . --json                  # score sparkline from workspace history
+codeproof watch . --preset fast           # re-scan on file changes (Ctrl+C stops)
+codeproof hook install --preset fast      # managed git pre-commit block
+codeproof hook status                     # also: hook uninstall
+codeproof baseline create .codeproof/reports/codeproof-report.json
+codeproof baseline verify .codeproof-baseline.json
+codeproof scan . --baseline .codeproof-baseline.json   # ratchet: gate on new findings only
 codeproof inventory .                     # public symbols (not coverage)
 codeproof generate-tests . --output tests/generated
 ```
 
-Exit codes: **0** policy passed, **1** policy failed (or a viewer mismatch), **2** invalid usage or configuration. `aggregate` uses **0** aggregate pass, **1** aggregate fail and **2** invalid input. Inspection commands such as `next`, `insights`, `projects`, `changed`, `history`, `templates`, `pack verify` and `bundle verify` exit `0` on success and never gate a build. An invalid or tampered policy pack or evidence bundle exits `2`.
+Exit codes: **0** policy passed, **1** policy failed (or a viewer mismatch), **2** invalid usage or configuration. `aggregate` uses **0** aggregate pass, **1** aggregate fail and **2** invalid input. Inspection commands such as `next`, `insights`, `projects`, `changed`, `history`, `templates`, `findings`, `trend`, `pack verify`, `bundle verify` and `baseline verify` exit `0` on success and never gate a build. An invalid or tampered policy pack, evidence bundle or baseline exits `2` (a `scan --baseline` with a bad baseline exits `2` before running any check). `watch` exits `0` when stopped with Ctrl+C or when `--max-runs` is reached — it is a feedback loop, not a gate; use `scan` for gating. `hook install` exits `2` when it refuses (no git repository or an unmanaged hook without a CodeProof block; use the printed snippet instead).
 
 `codeproof doctor --json` emits a stable JSON array on stdout with one object per built-in tool: `tool`, `purpose`, `available`, `path` and `install`. `path` is `null` for built-in checks and unavailable executables, while `install` is `null` for available tools or the exact pip extra needed for a missing one.
 
@@ -175,6 +188,7 @@ version: 1
 fail_under: 75
 required_tools: [ruff, pytest]
 severity_gate: high          # off | medium | high | critical
+# baseline: .codeproof-baseline.json  # optional ratchet: existing findings cannot block the severity gate
 cache_enabled: false         # opt in for repeated scans on large repos
 max_output_bytes: 2000000    # bounded capture per output stream
 jobs: 1                      # 1-8 workers; measure before increasing
@@ -201,7 +215,7 @@ checks:
 ## GitHub Action
 
 ```yaml
-- uses: PeaBox-Lab/CodeProof-AI@v1.6.0
+- uses: PeaBox-Lab/CodeProof-AI@v1.16.0
   with:
     preset: balanced
     # policy-pack: .github/codeproof-policy.json  # optional; excludes preset

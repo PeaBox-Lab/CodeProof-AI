@@ -11,6 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 TOOL_INFO = {
     "imports": ("Import smoke", "Executes each source module in a subprocess", None),
     "ruff": ("Lint", "Fast Python lint checks", "checkers"),
+    "format": (
+        "Format",
+        "Checks Python formatting with ruff format; never rewrites files",
+        "checkers",
+    ),
     "mypy": ("Types", "Static type analysis", "checkers"),
     "pytest": ("Tests", "Executes the repository test suite", "checkers"),
     "bandit": ("Security", "Python security analysis", "checkers"),
@@ -35,6 +40,16 @@ TOOL_INFO = {
         None,
     ),
 }
+
+# Checks whose executable differs from the check name (doctor, version probes
+# and availability checks all resolve through this one mapping).
+TOOL_EXECUTABLES = {"format": "ruff"}
+
+
+def tool_executable(name: str) -> str:
+    """Return the executable that implements a built-in check."""
+    return TOOL_EXECUTABLES.get(name, name)
+
 
 # Canonical vocabulary used by every adapter and by the severity gate.
 # Unknown tool severities are treated as warnings, never silently promoted.
@@ -185,6 +200,9 @@ class Config(BaseModel):
     max_output_bytes: int = Field(default=2_000_000, ge=1024)
     required_tools: list[str] = Field(default_factory=lambda: ["ruff", "pytest"])
     severity_gate: Literal["off", "medium", "high", "critical"] = "off"
+    # Repo-relative baseline file (created by `codeproof baseline create`).
+    # Resolution and containment are enforced where the file is read.
+    baseline: str | None = None
     plugins: list[str] = Field(default_factory=list)
     checks: dict[str, CheckConfig] = Field(default_factory=dict)
 
@@ -203,6 +221,8 @@ class Config(BaseModel):
             raise ValueError("source_paths and test_paths must not be empty")
         if any(not path.strip() for path in self.source_paths + self.test_paths):
             raise ValueError("Source and test paths must not be blank")
+        if self.baseline is not None and not self.baseline.strip():
+            raise ValueError("baseline must not be blank when set")
         return self
 
 
@@ -327,6 +347,7 @@ def migrate_policy(data: dict) -> dict:
     migrated = dict(data)
     migrated.setdefault("version", 1)
     migrated.setdefault("severity_gate", "off")
+    migrated.setdefault("baseline", None)
     migrated.setdefault("cache_enabled", False)
     migrated.setdefault("max_output_bytes", 2_000_000)
     migrated.setdefault("plugins", [])

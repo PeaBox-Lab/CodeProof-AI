@@ -28,7 +28,9 @@ CodeProof AI turns real output from Python quality tools into a clear, shareable
 - checksum-verified **policy packs** that make an effective policy shareable and reviewable without claiming a signature;
 - aggregated **monorepo evidence** where each project keeps its own policy and a weak project cannot be averaged away;
 - **portable evidence bundles** with checksum integrity for sharing a report and its artifacts without claiming a signature;
-- the same policy enforced in the CLI, the browser workspace, and CI.
+- the same policy enforced in the CLI, the browser workspace, and CI;
+- a **baseline ratchet** for legacy repositories: existing findings stay visible but only new ones block the severity gate;
+- a **daily-driver loop**: `codeproof watch` while editing, a managed `codeproof hook install` pre-commit block (or the pre-commit framework entry), and `format`/`findings`/`trend` for the in-between moments.
 
 This makes the score auditable, arguable, and useful in review — not just decorative.
 
@@ -60,4 +62,4 @@ Users can start with a preset and never hand-edit YAML. When they are ready, the
 
 ## Roadmap shape
 
-See `ROADMAP.md` for the 10-release plan. v1.4 delivers the foundation for CI adoption, stronger evidence, saved-report comparison, deterministic next actions, opt-in fix guidance, verifiable policy packs, focused monorepo scale, and portable evidence bundles; model-backed assistance would need an explicit consent, citation and privacy design before it is claimed.
+See `ROADMAP.md` for delivery history and the post-1.16 roadmap. v1.16 consolidates CI adoption, stronger evidence, saved-report comparison, deterministic next actions, opt-in fix guidance, verifiable policy packs, focused monorepo scale, portable evidence bundles, the finding-baseline ratchet, and the watch/hook/format daily loop; model-backed assistance would need an explicit consent, citation and privacy design before it is claimed.

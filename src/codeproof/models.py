@@ -1,6 +1,6 @@
 import re
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -55,6 +55,9 @@ class Finding(BaseModel):
     path: str | None = None
     line: int | None = None
     rule: str | None = None
+    # Additive in schema 1.1+: set only while a baseline is active during a
+    # scan. Older reports simply omit it (None) and remain valid.
+    baseline_state: Literal["new", "existing"] | None = None
 
 
 class CheckResult(BaseModel):
@@ -110,6 +113,7 @@ class ScanReport(BaseModel):
     execution_context: dict[str, Any] = Field(default_factory=dict)
     policy: dict[str, Any] | None = None
     policy_pack: dict[str, Any] | None = None
+    baseline: dict[str, Any] | None = None
     severity_gate: str = "off"
     severity_blocked: bool = False
     blocking_findings: list[str] = Field(default_factory=list)

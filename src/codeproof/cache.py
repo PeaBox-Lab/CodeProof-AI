@@ -22,7 +22,7 @@ from .files import EXCLUDED
 from .models import CheckResult
 
 CACHEABLE = frozenset(
-    {"syntax", "imports", "ruff", "mypy", "pytest", "bandit", "coverage"}
+    {"syntax", "imports", "ruff", "format", "mypy", "pytest", "bandit", "coverage"}
 )
 MAX_HASH_BYTES = 8 * 1024 * 1024
 MAX_ENTRIES = 200

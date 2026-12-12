@@ -101,7 +101,7 @@ def test_init_and_quickstart_preset_cli(monkeypatch, tmp_path):
 
     captured = {}
 
-    def fake_scan(root, cfg):
+    def fake_scan(root, cfg, **kwargs):
         captured["cfg"] = cfg
         return sample_report(root)
 

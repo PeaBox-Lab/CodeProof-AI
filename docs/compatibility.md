@@ -144,6 +144,21 @@ python scripts/check_packaging.py
   [`evidence-bundles.md`](evidence-bundles.md).
 - `scan` and `quickstart` print a short next-actions summary by default.
   `--no-next` suppresses it for callers that need the previous output shape.
+- Finding baselines are schema **1.0**, JSON-only and bounded (20,000 entries,
+  4 MB). `Finding.baseline_state` and `ScanReport.baseline` are additive;
+  older reports load with `baseline_state: null`. While active, only `new`
+  findings count toward the severity gate; scores and required gates are
+  unchanged. `baseline verify` exits **0** on a valid baseline and **2** on
+  invalid or changed input; `scan --baseline` with a missing/invalid file
+  exits **2** before running checks. See [`baselines.md`](baselines.md).
+- The built-in `format` check (via the `ruff` executable) is opt-in like
+  `coverage`: it joins `TOOL_INFO`, doctor rows and the adapter registry
+  without changing defaults, presets or scores for existing policies.
+- `watch` is an interactive feedback loop, not a gate: it exits **0** when
+  stopped with Ctrl+C or when `--max-runs` is reached, regardless of the last
+  policy result. `findings` and `trend` are inspection commands (exit **0**,
+  **2** on bad input). `hook install/status/uninstall` exit **0** on success
+  and **2** on refusal (no git repository, unmanaged hook, invalid preset).
 - Exit codes stay **0** policy pass, **1** policy fail or viewer mismatch, and
   **2** invalid usage, policy or report input.
 - Extension API v1.0 keeps installed entry points, explicit opt-in and the same
@@ -164,8 +179,8 @@ python scripts/check_packaging.py
   pip-audit shapes; real executable tests run when the pinned tools are available.
 - pytest runs use `--tb=line`, so failed-test evidence includes a bounded `nodeid`,
   path, resolved line and reason; mypy diagnostics retain a bounded column, rule
-  code and raw severity. `Finding` fields, scores, gates and exit codes are
-  unchanged. Added evidence keys are capped at 200 entries with bounded text.
+  code and raw severity. Scores, gates and exit codes are unchanged by these
+  evidence additions. Added evidence keys are capped at 200 entries with bounded text.
 
 ## Packaged artifacts
 
@@ -173,7 +188,7 @@ python scripts/check_packaging.py
 
 - `codeproof/report_template.html`, `codeproof/schemas/sarif-2.1.0.json` and the
   `web/` assets for the offline viewer and offline SARIF schema check;
-- `codeproof/advice.py`, `codeproof/desktop.py`, `codeproof/evidence.py`, `codeproof/insights.py`, `codeproof/monorepo.py`, `codeproof/policy_packs.py`, `codeproof/templates.py`, `codeproof/extensions.py` and `codeproof/i18n.py`;
+- `codeproof/advice.py`, `codeproof/baseline.py`, `codeproof/desktop.py`, `codeproof/evidence.py`, `codeproof/hooks.py`, `codeproof/insights.py`, `codeproof/monorepo.py`, `codeproof/policy_packs.py`, `codeproof/templates.py`, `codeproof/extensions.py`, `codeproof/watch.py` and `codeproof/i18n.py`;
 - matching package/metadata versions, Apache-2.0 SPDX metadata with `LICENSE` and
   `NOTICE`, and the `codeproof` console-script entry point.
 

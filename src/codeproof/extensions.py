@@ -499,7 +499,7 @@ def register_builtins(registry: AdapterRegistry) -> None:
     """Wrap existing engine checks in the published adapter contract."""
     from . import adapters as adapter_mod
     from .cache import CACHEABLE
-    from .config import TOOL_INFO
+    from .config import TOOL_INFO, tool_executable
 
     def run_builtin(tool: str, context: AdapterContext) -> CheckResult:
         return adapter_mod.run(
@@ -513,10 +513,11 @@ def register_builtins(registry: AdapterRegistry) -> None:
         )
 
     def builtin_available(tool: str, package: str | None) -> bool:
-        return package is None or shutil.which(tool) is not None
+        return package is None or shutil.which(tool_executable(tool)) is not None
 
     def builtin_version(tool: str) -> str | None:
-        return _bounded_version(tool) if shutil.which(tool) else None
+        executable = tool_executable(tool)
+        return _bounded_version(executable) if shutil.which(executable) else None
 
     for name, (purpose, description, extra) in TOOL_INFO.items():
         if name not in registry._adapters:

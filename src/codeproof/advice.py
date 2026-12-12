@@ -121,6 +121,7 @@ def _command_spec(
     )
     commands = {
         "ruff": f"ruff check {path}",
+        "format": f"ruff format --check {path}",
         "mypy": f"mypy {path} --no-error-summary",
         "pytest": f"pytest {path} -q",
         "bandit": f"bandit {path} -f json -q",

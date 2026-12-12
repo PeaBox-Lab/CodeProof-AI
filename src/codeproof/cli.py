@@ -19,12 +19,14 @@ from .changes import git_changes, scope_report
 from .config import (
     DEFAULT,
     PRESETS,
+    SEVERITY_ALIASES,
     TOOL_INFO,
     CheckConfig,
     Config,
     load,
     migrate_policy,
     preset_config,
+    tool_executable,
 )
 from .core import scan as execute
 from .discovery import generate, symbols
@@ -45,7 +47,15 @@ from .policy_packs import create as create_policy_pack
 from .policy_packs import provenance as pack_provenance
 from .policy_packs import read as read_policy_pack
 from .policy_packs import to_json as pack_to_json
-from .reporting import cell, compare_reports, markdown, report_from_json, write
+from .reporting import (
+    cell,
+    compare_reports,
+    filter_findings,
+    markdown,
+    report_from_json,
+    sparkline,
+    write,
+)
 from .workspace import DEFAULT_RETENTION, MAX_RETENTION, read_history
 
 app = typer.Typer(
@@ -62,6 +72,16 @@ bundle_app = typer.Typer(
     help="Create and verify portable, checksum-bearing evidence bundles.",
 )
 app.add_typer(bundle_app, name="bundle")
+hook_app = typer.Typer(
+    no_args_is_help=True,
+    help="Install or remove the managed Git pre-commit hook.",
+)
+app.add_typer(hook_app, name="hook")
+baseline_app = typer.Typer(
+    no_args_is_help=True,
+    help="Create and verify finding baselines for the severity gate.",
+)
+app.add_typer(baseline_app, name="baseline")
 console = Console()
 
 
@@ -113,6 +133,40 @@ def load_policy_pack(path: Path) -> tuple[Config, dict[str, Any], Any]:
     except (OSError, ValueError, TypeError) as exc:
         raise typer.BadParameter(f"Cannot use policy pack {path}: {exc}") from exc
     return config, pack_provenance(pack, target), pack
+
+
+def cli_baseline(root: Path, cfg: Config, flag: Path | None = None):
+    """Resolve the effective baseline for a CLI scan, failing fast with exit 2.
+
+    An explicit ``--baseline`` may point anywhere (the user typed it); a
+    policy ``baseline:`` entry must stay inside the repository root.
+    Returns ``(baseline, source_name)`` or None when no baseline is active.
+    """
+    from .baseline import read as read_baseline
+
+    if flag is not None:
+        target = flag.resolve()
+        try:
+            return read_baseline(target), target.name
+        except (OSError, ValueError) as exc:
+            raise typer.BadParameter(f"Cannot use baseline {flag}: {exc}") from exc
+    if cfg.baseline:
+        raw = Path(cfg.baseline)
+        if raw.is_absolute():
+            raise typer.BadParameter(
+                "policy baseline must be a repository-relative path"
+            )
+        base = root.resolve()
+        target = (base / raw).resolve()
+        if target != base and base not in target.parents:
+            raise typer.BadParameter("policy baseline escapes the repository")
+        try:
+            return read_baseline(target), target.name
+        except (OSError, ValueError) as exc:
+            raise typer.BadParameter(
+                f"Cannot use baseline from policy ({cfg.baseline}): {exc}"
+            ) from exc
+    return None
 
 
 def print_report(report: ScanReport):
@@ -220,11 +274,11 @@ def doctor(
     """Check tool availability and show how to install missing tools."""
     rows = []
     for name, (purpose, _description, extra) in TOOL_INFO.items():
-        path = None if extra is not None else None
+        path = None
         if extra is None:
             available = True
         else:
-            path = shutil.which(name)
+            path = shutil.which(tool_executable(name))
             available = bool(path)
         rows.append(
             {
@@ -537,6 +591,94 @@ def bundle_verify(
     )
 
 
+@baseline_app.command("create")
+def baseline_create(
+    report: Annotated[Path, typer.Argument(help="Saved CodeProof JSON report")],
+    output: Annotated[
+        Path, typer.Option("--output", help="Baseline file to create")
+    ] = Path(".codeproof-baseline.json"),
+    force: bool = typer.Option(False, help="Replace an existing baseline file"),
+):
+    """Snapshot a report's finding identities as a severity-gate baseline."""
+    from .baseline import create as create_baseline
+    from .baseline import to_json as baseline_to_json
+
+    destination = output.resolve()
+    if destination.exists() and not force:
+        raise typer.BadParameter(f"Baseline exists; use --force: {destination}")
+    saved = read_report(report)
+    try:
+        baseline_doc = create_baseline(saved)
+    except (ValueError, TypeError) as exc:
+        raise typer.BadParameter(f"Cannot create baseline: {exc}") from exc
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(baseline_to_json(baseline_doc), encoding="utf-8")
+    except OSError as exc:
+        raise typer.BadParameter(f"Cannot write baseline: {exc}") from exc
+    console.print(f"Baseline: {destination}")
+    console.print(
+        f"{len(baseline_doc.entries)} finding(s) baselined · "
+        f"sha256:{baseline_doc.baseline_sha256} · checksum only, not a signature",
+        markup=False,
+    )
+    console.print(
+        "Existing findings will stay visible but cannot block the severity "
+        "gate; new findings still can. Use with `codeproof scan --baseline` "
+        "or set `baseline:` in .codeproof.yml.",
+        markup=False,
+    )
+
+
+@baseline_app.command("inspect")
+def baseline_inspect(
+    path: Annotated[Path, typer.Argument(help="Baseline JSON file")],
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print the verified baseline as JSON")
+    ] = False,
+):
+    """Show a verified baseline's provenance and entry count."""
+    from .baseline import read as read_baseline
+    from .baseline import to_json as baseline_to_json
+
+    target = path.resolve()
+    try:
+        baseline_doc = read_baseline(target)
+    except (OSError, ValueError, TypeError) as exc:
+        raise typer.BadParameter(f"Cannot verify baseline {path}: {exc}") from exc
+    if json_output:
+        typer.echo(baseline_to_json(baseline_doc), nl=False)
+        return
+    console.print(f"Baseline: {target.name}")
+    console.print(f"Schema: {baseline_doc.schema_version}")
+    console.print(
+        f"Created: {baseline_doc.created_at} by CodeProof {baseline_doc.codeproof_version}"
+    )
+    if baseline_doc.source_revision:
+        console.print(f"Source revision: {baseline_doc.source_revision}")
+    console.print(f"Entries: {len(baseline_doc.entries)}")
+    console.print(f"Baseline SHA-256: {baseline_doc.baseline_sha256}")
+    console.print("Verified by checksum; this baseline is not signed.", markup=False)
+
+
+@baseline_app.command("verify")
+def baseline_verify(
+    path: Annotated[Path, typer.Argument(help="Baseline JSON file")],
+):
+    """Verify a baseline's checksum without printing its entries."""
+    from .baseline import read as read_baseline
+
+    target = path.resolve()
+    try:
+        baseline_doc = read_baseline(target)
+    except (OSError, ValueError, TypeError) as exc:
+        raise typer.BadParameter(f"Cannot verify baseline {path}: {exc}") from exc
+    console.print(
+        f"PASS: {len(baseline_doc.entries)} entr(ies) · "
+        f"sha256:{baseline_doc.baseline_sha256} · checksum only, not a signature"
+    )
+
+
 @app.command("policy")
 def show_policy(
     path: Annotated[Path, typer.Argument()] = Path("."),
@@ -642,8 +784,17 @@ def quickstart(
     dest = root / ".codeproof.yml"
     base = policy(root)
     if dest.exists() and not force:
-        console.print("Using your existing .codeproof.yml (not modified).")
-        run_cfg = preset_config(preset.value, base)
+        # An existing policy is evidence too: it wins over --preset. Applying
+        # the preset only to the run would silently scan with a different
+        # gate than the checked-in file declares.
+        console.print(
+            "Using your existing .codeproof.yml (not modified); its policy "
+            "takes precedence over --preset. Pass --force to regenerate it "
+            f"from the {preset.value} preset.",
+            markup=False,
+        )
+        run_cfg = base
+        preset_label = "existing policy"
     else:
         run_cfg = preset_config(preset.value, base)
         dest.write_text(
@@ -653,6 +804,7 @@ def quickstart(
             encoding="utf-8",
         )
         console.print(f"Created {dest} from the {preset.value} preset.")
+        preset_label = preset.value
     missing = [
         name
         for name, (_, _, extra) in TOOL_INFO.items()
@@ -664,11 +816,18 @@ def quickstart(
             + ", ".join(missing)
             + ". Install with `pip install 'codeproof-ai[checkers,audit]'`."
         )
-    console.print(
-        f"Running the {preset.value} preset: {PRESETS[preset.value]['label']}. "
-        "Browser scans require explicit execution/network opt-ins."
-    )
-    report = execute(root, run_cfg)
+    if preset_label == "existing policy":
+        console.print(
+            "Running your existing policy. Browser scans require explicit "
+            "execution/network opt-ins."
+        )
+    else:
+        console.print(
+            f"Running the {preset.value} preset: {PRESETS[preset.value]['label']}. "
+            "Browser scans require explicit execution/network opt-ins."
+        )
+    active_baseline = cli_baseline(root, run_cfg)
+    report = execute(root, run_cfg, baseline=active_baseline)
     print_report(report)
     destinations = write(report, root / ".codeproof/reports", format.value)
     for destination in destinations:
@@ -728,6 +887,13 @@ def scan(
             help="Run the policy from a verified pack; other policy overrides are rejected",
         ),
     ] = None,
+    baseline: Annotated[
+        Path | None,
+        typer.Option(
+            "--baseline",
+            help="Verified baseline file; existing findings cannot block the severity gate (new ones still can)",
+        ),
+    ] = None,
     jobs: int | None = typer.Option(None, min=1, max=8),
     checks: str | None = typer.Option(
         None, help="Comma-separated tools to run. Required tools remain policy gates."
@@ -761,6 +927,7 @@ def scan(
     plugin = plugin or []
     root = (path_option or path).resolve()
     metadata: dict[str, Any] | None = None
+    active_baseline = None
     if pack is not None:
         if any(
             (
@@ -769,11 +936,12 @@ def scan(
                 checks is not None,
                 fail_under is not None,
                 bool(plugin),
+                baseline is not None,
             )
         ):
             raise typer.BadParameter(
                 "--pack cannot be combined with --config, --preset, --checks, "
-                "--fail-under or --plugin"
+                "--fail-under, --plugin or --baseline"
             )
         cfg, metadata, _ = load_policy_pack(pack)
         console.print(
@@ -806,8 +974,23 @@ def scan(
                 cfg.checks.setdefault(name, CheckConfig(weight=10))
             for name, check in cfg.checks.items():
                 check.enabled = name in selected
+        active_baseline = cli_baseline(root, cfg, baseline)
+        if active_baseline is not None:
+            console.print(
+                f"Baseline {active_baseline[1]} verified by checksum; existing "
+                "findings cannot block the severity gate",
+                markup=False,
+            )
     with console.status("Running repository checks…"):
-        report = execute(root, cfg, fail_under, jobs, cache_enabled, metadata)
+        report = execute(
+            root,
+            cfg,
+            fail_under,
+            jobs,
+            cache_enabled,
+            metadata,
+            baseline=active_baseline,
+        )
     print_report(report)
     destinations = write(report, root / output, format.value)
     for destination in destinations:
@@ -1461,6 +1644,328 @@ def annotate(
             + f"\n\n_Annotations: {emitted} · schema v{data.schema_version}_\n",
             encoding="utf-8",
         )
+
+
+@app.command("findings")
+def findings_command(
+    report: Annotated[Path, typer.Argument(help="Saved codeproof-report.json")],
+    tool: Annotated[
+        str | None, typer.Option("--tool", help="Only this check, e.g. ruff or bandit")
+    ] = None,
+    severity: Annotated[
+        str | None,
+        typer.Option(
+            "--severity",
+            help="Canonical level: info, low, medium, warning, high, error or critical",
+        ),
+    ] = None,
+    rule: Annotated[
+        str | None, typer.Option("--rule", help="Only this rule/code, e.g. F401")
+    ] = None,
+    path_contains: Annotated[
+        str | None, typer.Option("--path", help="Path substring, e.g. src/api")
+    ] = None,
+    contains: Annotated[
+        str | None,
+        typer.Option("--contains", help="Case-insensitive message substring"),
+    ] = None,
+    limit: Annotated[
+        int, typer.Option("--limit", min=1, max=10000, help="Maximum findings to show")
+    ] = 200,
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print machine-readable JSON")
+    ] = False,
+):
+    """Filter a saved report's findings without rerunning any checks. Never gates."""
+    if severity and severity.strip().lower() not in SEVERITY_ALIASES:
+        raise typer.BadParameter(
+            f"Unknown severity '{severity}'. Choose from: info, low, medium, "
+            "warning, high, error, critical (aliases such as major/error work too)"
+        )
+    matched = filter_findings(
+        read_report(report),
+        tool=tool,
+        severity=severity,
+        rule=rule,
+        path_contains=path_contains,
+        contains=contains,
+    )
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "total": len(matched),
+                    "shown": matched[:limit],
+                    "truncated": len(matched) > limit,
+                },
+                indent=2,
+            )
+        )
+        return
+    console.print(f"{len(matched)} finding(s) match.", markup=False)
+    for item in matched[:limit]:
+        location = item["path"] or "no file"
+        if item["line"]:
+            location += f":{item['line']}"
+        console.print(
+            f"  • {item['tool']} · {item['rule'] or item['severity']} · "
+            f"{location}: {item['message']}",
+            markup=False,
+        )
+    if len(matched) > limit:
+        console.print(f"  … {len(matched) - limit} more (raise --limit to show them)")
+
+
+@app.command("trend")
+def trend_command(
+    path: Annotated[Path, typer.Argument(help="Repository directory")] = Path("."),
+    limit: Annotated[
+        int, typer.Option("--limit", min=1, max=500, help="Most recent runs to use")
+    ] = 20,
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print machine-readable JSON")
+    ] = False,
+):
+    """Show the saved workspace-history score trend. Read-only; never gates."""
+    root = path.resolve()
+    if not root.is_dir():
+        raise typer.BadParameter(f"Repository directory does not exist: {root}")
+    records = list(reversed(read_history(root, limit=limit)))
+    scores = [item["score"] for item in records if item["score"] is not None]
+    delta = (scores[-1] - scores[0]) if len(scores) >= 2 else None
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "runs": records,
+                    "first_score": scores[0] if scores else None,
+                    "last_score": scores[-1] if scores else None,
+                    "delta": delta,
+                    "sparkline": sparkline([float(score) for score in scores]),
+                },
+                indent=2,
+                default=str,
+            )
+        )
+        return
+    if not records:
+        console.print(
+            "No saved workspace history yet. Open `codeproof serve .` and run a "
+            "scan, or use `codeproof scan .` for a one-off report.",
+            markup=False,
+        )
+        return
+    table = Table(title=f"Score trend ({len(records)} runs)")
+    for column in ("Created", "Preset", "Score", "Policy", "Findings"):
+        table.add_column(column)
+    for item in records:
+        table.add_row(
+            str(item["created"]),
+            str(item["profile"]),
+            "" if item["score"] is None else f"{item['score']:g}",
+            "—" if item["policy_passed"] is None else str(item["policy_passed"]),
+            str(item["findings"]),
+        )
+    console.print(table)
+    if len(scores) >= 2:
+        console.print(
+            f"Sparkline (oldest → newest): {sparkline([float(score) for score in scores])}"
+            f"  ·  change {delta:+g} ({scores[0]:g} → {scores[-1]:g})",
+            markup=False,
+        )
+    elif scores:
+        console.print(
+            f"Only one scored run saved so far ({scores[0]:g}); no trend yet.",
+            markup=False,
+        )
+
+
+@app.command()
+def watch(
+    path: Annotated[Path, typer.Argument()] = Path("."),
+    preset: Annotated[
+        Preset | None,
+        typer.Option("--preset", help="Run a named preset without editing your policy"),
+    ] = None,
+    checks: Annotated[
+        str | None,
+        typer.Option(
+            "--checks", help="Comma-separated tools to run, like `scan --checks`"
+        ),
+    ] = None,
+    format: Format = Format.json,
+    output: Path = Path(".codeproof/reports"),
+    interval: Annotated[
+        float,
+        typer.Option(
+            "--interval", min=0.1, max=60.0, help="Seconds between change polls"
+        ),
+    ] = 1.0,
+    debounce: Annotated[
+        float,
+        typer.Option(
+            "--debounce",
+            min=0.0,
+            max=10.0,
+            help="Quiet seconds after a change before rescanning",
+        ),
+    ] = 0.5,
+    max_runs: Annotated[
+        int,
+        typer.Option(
+            "--max-runs",
+            min=0,
+            max=100000,
+            help="Stop after N scans (0 = run until Ctrl+C)",
+        ),
+    ] = 0,
+    show_next: Annotated[
+        bool,
+        typer.Option("--next/--no-next", help="Show next actions after each scan"),
+    ] = True,
+):
+    """Re-run a scan whenever source or test files change. Ctrl+C stops.
+
+    Watch mode is for local feedback loops: it exits 0 when you stop it (or
+    when --max-runs is reached) regardless of the last policy result. Use
+    `codeproof scan` when you need a gating exit code.
+    """
+    from .watch import watch as run_watch
+
+    root = path.resolve()
+    if not root.is_dir():
+        raise typer.BadParameter(f"Repository directory does not exist: {root}")
+    cfg = policy(root)
+    if preset is not None:
+        cfg = preset_config(preset.value, cfg)
+    if checks is not None:
+        selected = {name.strip() for name in checks.split(",") if name.strip()}
+        if not selected or selected - set(registry.names()):
+            raise typer.BadParameter(
+                "--checks must name supported tools; see codeproof tools"
+            )
+        for name in sorted(selected):
+            cfg.checks.setdefault(name, CheckConfig(weight=10))
+        for name, check in cfg.checks.items():
+            check.enabled = name in selected
+    cli_baseline(root, cfg)  # fail fast (exit 2) before entering the loop
+    runs: list[int] = []
+
+    def scan_once():
+        # Core re-resolves a policy baseline each run, so regenerating the
+        # baseline file takes effect without restarting watch.
+        return execute(root, cfg)
+
+    def on_run(report, count: int) -> None:
+        runs.append(count)
+        console.print(f"\n--- scan #{count} -------------------------", markup=False)
+        print_report(report)
+        destinations = write(report, root / output, format.value)
+        for destination in destinations:
+            console.print(f"Report: {destination}")
+        if show_next:
+            print_next_actions(
+                report,
+                next((item for item in destinations if item.suffix == ".json"), None),
+            )
+
+    def on_change(changed: list[str]) -> None:
+        preview = ", ".join(changed[:5])
+        suffix = f" (+{len(changed) - 5} more)" if len(changed) > 5 else ""
+        console.print(f"Changed: {preview}{suffix}", markup=False)
+
+    console.print(
+        f"Watching {root} (poll {interval:g}s, debounce {debounce:g}s). Ctrl+C stops.",
+        markup=False,
+    )
+    try:
+        summary = run_watch(
+            root,
+            [*cfg.source_paths, *cfg.test_paths],
+            scan_once,
+            interval=interval,
+            debounce=debounce,
+            max_runs=max_runs,
+            on_run=on_run,
+            on_change=on_change,
+        )
+    except KeyboardInterrupt:
+        console.print(f"\nWatch stopped after {len(runs)} scan(s).", markup=False)
+        raise typer.Exit(0) from None
+    console.print(f"Watch finished after {summary['runs']} scan(s).", markup=False)
+
+
+@hook_app.command("install")
+def hook_install(
+    path: Annotated[Path, typer.Argument()] = Path("."),
+    preset: Annotated[
+        Preset, typer.Option("--preset", help="Preset the hook runs on every commit")
+    ] = Preset.fast,
+):
+    """Install the managed pre-commit block (never overwrites an unmanaged hook)."""
+    from .hooks import HookConflict, install_hook, snippet
+
+    root = path.resolve()
+    if not root.is_dir():
+        raise typer.BadParameter(f"Repository directory does not exist: {root}")
+    try:
+        result = install_hook(root, preset.value)
+    except HookConflict as exc:
+        console.print(str(exc), markup=False)
+        console.print(snippet(preset.value), markup=False)
+        raise typer.Exit(2) from None
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    console.print(f"Hook {result['action']}: {result['path']}", markup=False)
+    console.print(f"Runs: codeproof scan . --preset {preset.value}", markup=False)
+    warnings = result["warnings"]
+    if isinstance(warnings, list):
+        for warning in warnings:
+            console.print(f"Warning: {warning}", markup=False)
+
+
+@hook_app.command("status")
+def hook_status_command(
+    path: Annotated[Path, typer.Argument()] = Path("."),
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print machine-readable JSON")
+    ] = False,
+):
+    """Show whether the managed pre-commit hook is installed."""
+    from .hooks import hook_status
+
+    root = path.resolve()
+    if not root.is_dir():
+        raise typer.BadParameter(f"Repository directory does not exist: {root}")
+    try:
+        result = hook_status(root)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if json_output:
+        typer.echo(json.dumps(result, indent=2))
+        return
+    console.print(f"Pre-commit hook: {result['state']}", markup=False)
+    if result["path"]:
+        console.print(f"Path: {result['path']}", markup=False)
+    if result["state"] == "not-installed":
+        console.print("Install with: codeproof hook install", markup=False)
+
+
+@hook_app.command("uninstall")
+def hook_uninstall(
+    path: Annotated[Path, typer.Argument()] = Path("."),
+):
+    """Remove only the CodeProof-managed block from the pre-commit hook."""
+    from .hooks import uninstall_hook
+
+    root = path.resolve()
+    if not root.is_dir():
+        raise typer.BadParameter(f"Repository directory does not exist: {root}")
+    try:
+        result = uninstall_hook(root)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    console.print(f"Hook {result['action']}: {result['path']}", markup=False)
 
 
 @app.command()

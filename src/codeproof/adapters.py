@@ -64,6 +64,11 @@ _MYPY_DIAGNOSTIC = re.compile(
 )
 _PYTEST_FAILURE = re.compile(r"^(?P<kind>FAILED|ERROR)\s+(.+?)(?:\s+-\s+(.*))?$")
 _PYTEST_LOCATION = re.compile(r"^(.+?):(\d+):\s*(.*)$")
+# ruff format output differs across versions: older releases print
+# "Would reformat: <path>"; newer ones print an "unformatted:" header followed
+# by a " --> <path>:<line>:<col>" location. Both shapes are accepted.
+_FORMAT_WOULD = re.compile(r"^Would reformat:\s*(.+?)\s*$")
+_FORMAT_LOCATION = re.compile(r"^\s*-->\s*(.+?):(\d+)(?::(\d+))?\s*$")
 
 
 def _bounded_text(value: Any, limit: int = _MAX_TOOL_TEXT) -> str:
@@ -199,6 +204,46 @@ def _parse_pytest(output: str) -> tuple[list[Finding], dict[str, Any]]:
     return findings, evidence
 
 
+def _parse_format(output: str) -> tuple[list[Finding], dict[str, Any]]:
+    """Parse `ruff format --check` output across supported ruff versions."""
+    paths: list[str] = []
+    seen: set[str] = set()
+
+    def add(raw: str) -> None:
+        text = _bounded_text(raw, _MAX_TOOL_PATH)
+        if text and text not in seen and len(paths) < _MAX_TOOL_DIAGNOSTICS:
+            seen.add(text)
+            paths.append(text)
+
+    pending_header = False
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if line.startswith("unformatted:"):
+            pending_header = True
+            continue
+        would = _FORMAT_WOULD.match(line)
+        if would:
+            add(would.group(1))
+            pending_header = False
+            continue
+        if pending_header:
+            location = _FORMAT_LOCATION.match(raw_line)
+            if location:
+                add(location.group(1))
+                pending_header = False
+    findings = [
+        Finding(
+            level="warning",
+            message="File would be reformatted (run `ruff format` to fix)",
+            path=path,
+            rule="format",
+        )
+        for path in paths
+    ]
+    evidence = {"unformatted_files": paths} if paths else {}
+    return findings, evidence
+
+
 def parse_findings_with_evidence(
     name: str, output: str
 ) -> tuple[list[Finding], dict[str, Any]]:
@@ -207,6 +252,8 @@ def parse_findings_with_evidence(
         return _parse_mypy(output)
     if name == "pytest":
         return _parse_pytest(output)
+    if name == "format":
+        return _parse_format(output)
     try:
         data = json.loads(output)
         if name == "ruff" and isinstance(data, list):
@@ -385,6 +432,7 @@ def run(
     src = [x for x in sources if (root / x).exists()] or ["."]
     commands = {
         "ruff": ["ruff", "check", *src, "--output-format", "json"],
+        "format": ["ruff", "format", "--check", *src],
         "mypy": ["mypy", *src, "--no-error-summary"],
         "pytest": [
             "pytest",

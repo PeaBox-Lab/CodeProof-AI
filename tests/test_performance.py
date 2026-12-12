@@ -259,7 +259,15 @@ def test_cache_reuses_results_and_invalidates_on_source_change(monkeypatch, tmp_
 def test_scan_cache_flag_and_cache_command(monkeypatch, tmp_path):
     seen = {}
 
-    def fake_scan(root, cfg, fail_under=None, jobs=None, cache=None, policy_pack=None):
+    def fake_scan(
+        root,
+        cfg,
+        fail_under=None,
+        jobs=None,
+        cache=None,
+        policy_pack=None,
+        baseline=None,
+    ):
         seen["cache"] = cache
         return sample(root)
 
@@ -275,6 +283,25 @@ def test_scan_cache_flag_and_cache_command(monkeypatch, tmp_path):
     cleared = runner.invoke(app, ["cache", str(tmp_path), "--clear"])
     assert cleared.exit_code == 0
     assert "Cleared 0 cached result(s)" in cleared.output
+
+
+def test_tail_buffer_keeps_tail_of_a_single_oversized_chunk():
+    # Regression: a chunk larger than the limit used to be discarded whole,
+    # which could empty small-limit buffers (version probes, git output).
+    buffer = _TailBuffer(4096)
+    buffer.feed("x" * 8192)
+    assert buffer.text() == "x" * 4096
+    assert buffer.truncated is True
+
+    buffer = _TailBuffer(5)
+    buffer.feed("ab")
+    buffer.feed("c" * 10)
+    assert buffer.text() == "ccccc"
+
+    exact = _TailBuffer(4)
+    exact.feed("abcd")
+    assert exact.text() == "abcd"
+    assert exact.truncated is False
 
 
 def test_bounded_output_is_recorded_in_evidence(monkeypatch, tmp_path):

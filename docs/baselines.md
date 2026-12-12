@@ -86,3 +86,49 @@ are a snapshot of local history rather than an immutable audit log.
 `changed` and `history` are inspection commands and exit `0` on success, `2` on
 invalid input or a missing report. They do not change the scan gate: `0` means
 policy passed, `1` means policy failed, `2` means invalid input/config.
+
+## Gate on new findings only (finding baseline)
+
+A legacy repository usually cannot pass a strict policy on day one. A
+**finding baseline** snapshots the identities of today's findings so the
+severity gate ratchets: existing findings stay visible but cannot block,
+while genuinely new ones still can.
+
+```bash
+codeproof scan . --format json
+codeproof baseline create .codeproof/reports/codeproof-report.json
+# commit .codeproof-baseline.json, and either set it in policy…
+#   baseline: .codeproof-baseline.json
+# …or pass it per run:
+codeproof scan . --baseline .codeproof-baseline.json
+codeproof baseline verify .codeproof-baseline.json
+codeproof baseline inspect .codeproof-baseline.json
+```
+
+Semantics, stated once:
+
+- Matching uses the same stable identity as `compare` (tool, rule, path,
+  normalized message, occurrence suffix), so "existing" here means exactly
+  what `compare` would call neither new nor resolved.
+- While a baseline is active, each finding carries `baseline_state`:
+  `"existing"` or `"new"`. The **severity gate blocks only on `new`**
+  findings. The weighted score, required-check gates, finding counts and
+  every report format are unchanged; baselined findings are never hidden.
+  SARIF exports carry `baselineState` (`unchanged`/`new`) per result.
+- The report gains a `baseline` provenance block (source file name,
+  checksum, entry/new/existing counts) and the baseline checksum joins
+  `execution_context.rule_digests`, so `compare` surfaces a baseline change
+  as `rules_changed`.
+- A missing or checksum-mismatched baseline exits `2` **before** any check
+  runs. `--baseline` cannot be combined with `--pack` (a pack is a complete
+  policy). A policy `baseline:` path must be repository-relative and stay
+  inside the repository.
+- The checksum is integrity only, **not a signature** — anyone with the file
+  can edit and re-checksum it. Review baseline changes in diffs like code.
+- Regenerate deliberately (`baseline create REPORT --force`) when the team
+  has burned the baseline down; never regenerate silently in CI.
+
+Limitation: identity includes normalized message text, so editing a flagged
+line's message makes it `new` — the fail-safe direction (it blocks, then you
+regenerate the baseline). Marking happens after cache load, so `--cache`
+runs label states correctly and cached results are never polluted.
