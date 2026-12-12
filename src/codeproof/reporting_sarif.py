@@ -34,6 +34,10 @@ def sarif(report: ScanReport):
                 item["baselineState"] = "unchanged"
             elif finding.baseline_state == "new":
                 item["baselineState"] = "new"
+            if finding.suppressed:
+                properties = dict(item.get("properties") or {})
+                properties["suppressed"] = True
+                item["properties"] = properties
             if finding.path:
                 original = Path(finding.path)
                 path: Path | None = None

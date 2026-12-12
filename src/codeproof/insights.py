@@ -9,6 +9,7 @@ patterns. CodeProof never writes the draft to disk.
 from __future__ import annotations
 
 import difflib
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -190,6 +191,39 @@ def _fix_draft(
     }
 
 
+def _suppression_draft(
+    result: CheckResult, finding: Finding | None
+) -> dict[str, Any] | None:
+    """Draft a policy suppression entry for review; never writes policy.
+
+    Offered only when no mechanical fix draft exists and the finding is
+    not already suppressed. The snippet targets the exact file so a human
+    can review scope before adding it to .codeproof.yml.
+    """
+    if finding is None or finding.suppressed or not finding.path:
+        return None
+    path = finding.path.replace("\\", "/")
+    if path.startswith(("/", "~")) or ".." in Path(path).parts:
+        return None
+    lines = ["suppressions:", f"  - tool: {result.name}"]
+    if finding.rule:
+        lines.append(f"    rule: {json.dumps(finding.rule)}")
+    lines.append(f"    path: {json.dumps(path)}")
+    return {
+        "kind": "suppression_policy",
+        "path": path,
+        "line": finding.line or 1,
+        "original": "",
+        "diff": "\n".join(lines) + "\n",
+        "applied": False,
+        "warning": (
+            "Draft only: review scope and justification, then add this to "
+            ".codeproof.yml yourself; CodeProof does not write policy files. "
+            "Suppressed findings stay visible but cannot block the severity gate."
+        ),
+    }
+
+
 def _insight(
     result: CheckResult, finding: Finding | None, root: Path | None
 ) -> dict[str, Any]:
@@ -200,7 +234,7 @@ def _insight(
         summary_citation = f"{result.name} summary: {_short(result.summary)}"
         if summary_citation not in citations:
             citations.append(summary_citation)
-    draft = _fix_draft(root, result, finding)
+    draft = _fix_draft(root, result, finding) or _suppression_draft(result, finding)
     return {
         "tool": result.name,
         "rule": rule,

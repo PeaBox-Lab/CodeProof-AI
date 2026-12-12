@@ -233,6 +233,10 @@ def _severity_entries(report: ScanReport) -> list[tuple[CheckResult, Finding]]:
     entries = []
     for result in report.results:
         for finding in result.findings:
+            # Mirror the engine gate: baselined-existing and suppressed
+            # findings do not block, so they are not advice blockers either.
+            if finding.suppressed or finding.baseline_state == "existing":
+                continue
             level = normalize_severity(finding.level)
             if SEVERITY_RANK.get(level, 2) >= gate:
                 entries.append((result, finding))
@@ -362,6 +366,28 @@ def actions_for(report: ScanReport) -> dict[str, Any]:
                 [_spec("codeproof quickstart . --preset balanced", tool="imports")],
                 "Creates a reviewable policy and runs a first scan.",
             ),
+        )
+
+    suppressions = report.suppressions if isinstance(report.suppressions, dict) else {}
+    expired_rules = [
+        rule for rule in (suppressions.get("rules") or []) if rule.get("expired")
+    ]
+    if expired_rules:
+        actions.append(
+            _action(
+                "setup",
+                f"Renew or remove {len(expired_rules)} expired suppression(s)",
+                "Expired suppressions no longer apply; matching findings count "
+                "at full severity again until the suppression is renewed or "
+                "the finding is fixed.",
+                [
+                    f"{rule.get('tool')} · {rule.get('rule') or '*'} · "
+                    f"{rule.get('path') or '*'} (expired {rule.get('expires')})"
+                    for rule in expired_rules[:5]
+                ],
+                [_spec("codeproof policy .")],
+                "Restores the intended gate for accepted findings after review.",
+            )
         )
 
     if report.policy_passed:

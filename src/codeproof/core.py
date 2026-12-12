@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from . import __version__
@@ -19,6 +19,23 @@ from .provenance import (
     grade,
 )
 from .reporting import iter_finding_identities
+
+
+def _suppression_matches(suppression, finding) -> bool:
+    """True when a policy suppression selects this finding.
+
+    Rule must match exactly when set; path matches exactly or as a
+    directory prefix (``src/legacy`` covers ``src/legacy/a.py``).
+    The tool name is compared by the caller via the owning result.
+    """
+    if suppression.rule and finding.rule != suppression.rule:
+        return False
+    if suppression.path:
+        finding_path = (finding.path or "").replace("\\", "/")
+        wanted = suppression.path.replace("\\", "/").rstrip("/")
+        if finding_path != wanted and not finding_path.startswith(wanted + "/"):
+            return False
+    return True
 
 
 def run(name, root, cfg, timeout, sources, tests, max_output_bytes):
@@ -232,6 +249,61 @@ def scan(
             for finding in result.findings:
                 finding.baseline_state = None
 
+    # Policy suppressions mark alongside the baseline, also post-cache:
+    # suppressed findings stay in every report but cannot block the
+    # severity gate. Expired suppressions stop applying (and are counted
+    # in the report metadata so renewal is visible, not silent).
+    suppression_meta = None
+    cfg_suppressions = getattr(cfg, "suppressions", None) or []
+    if cfg_suppressions:
+        today = date.today()
+        applied = 0
+        expired_rules = 0
+        rule_stats = []
+        for suppression in cfg_suppressions:
+            expiry = (
+                date.fromisoformat(suppression.expires) if suppression.expires else None
+            )
+            expired = expiry is not None and expiry < today
+            matches = 0
+            for result in results:
+                if result.name != suppression.tool:
+                    continue
+                for finding in result.findings:
+                    if _suppression_matches(suppression, finding):
+                        matches += 1
+                        if not expired:
+                            finding.suppressed = True
+            if expired:
+                expired_rules += 1
+            else:
+                applied += matches
+            rule_stats.append(
+                {
+                    "tool": suppression.tool,
+                    "rule": suppression.rule,
+                    "path": suppression.path,
+                    "reason": suppression.reason,
+                    "expires": suppression.expires,
+                    "matches": matches,
+                    "expired": expired,
+                }
+            )
+        suppression_meta = {
+            "applied": applied,
+            "expired": expired_rules,
+            "rules": rule_stats,
+        }
+        limitations.append(
+            f"Suppressions active: {applied} finding(s) suppressed by policy do "
+            f"not block the severity gate; {expired_rules} expired "
+            "suppression(s) no longer apply. Suppressed findings remain visible."
+        )
+    else:
+        for result in results:
+            for finding in result.findings:
+                finding.suppressed = False
+
     # A severity gate is independent of the weighted score: a high-severity
     # finding cannot be averaged away by unrelated passing checks.
     gate = SEVERITY_RANK.get(cfg.severity_gate, 0)
@@ -239,7 +311,7 @@ def scan(
     if gate:
         for result in results:
             for finding in result.findings:
-                if baseline_obj is not None and finding.baseline_state == "existing":
+                if finding.suppressed or finding.baseline_state == "existing":
                     continue
                 level = normalize_severity(finding.level)
                 if SEVERITY_RANK.get(level, 2) >= gate:
@@ -281,6 +353,7 @@ def scan(
         policy=cfg.model_dump(mode="json"),
         policy_pack=policy_pack,
         baseline=baseline_meta,
+        suppressions=suppression_meta,
         severity_gate=cfg.severity_gate,
         severity_blocked=severity_blocked,
         blocking_findings=blocking,

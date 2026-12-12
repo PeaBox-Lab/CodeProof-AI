@@ -1,6 +1,6 @@
 # CodeProof-AI — 10-Release Roadmap
 
-Current release: **1.19.0 — Clean workspace revamp** (see v1.19 entry below; tag/release pending). Previous: 1.18.0 coverage generation, secrets & SBOM.
+Current release: **1.20.0 — Suppressions with reasons & expiry** (see v1.20 entry below; tag/release pending). Previous: 1.19.0 clean workspace revamp.
 
 ## Guiding principles
 
@@ -223,7 +223,15 @@ Full UX + structure audit (`docs/ui-redesign.md`), then an additive redesign of 
 - **Structure (behind facades, behaviour-identical):** `reporting.py` split per format with re-export facade; `make_server` extracted to `workspace_server.py` with `workspace.make_server` wrapper (patch targets preserved); `core.py` execution-context helpers extracted with re-exports.
 - Screenshot QA committed under `docs/ui-revamp-screenshots/` (13 captures: first-run/results/dialog/history-tabs/projects/tools/policy/guides/dark/mobile, driven through a real UI scan). Independent QA review verified 0 ids/keys/wiring removed and caught+fixed a hidden bundle-status live region and a borderline info-badge contrast (now gated as a 13th pair). Also fixed a latent `cfg` ReferenceError in `renderTools` (threshold/jobs seeding + `updateScope` were unreachable). Version bumped to 1.19.0; tag/release remain maintainer steps.
 
-## Future roadmap (post-1.19)
+### v1.20.0 — Suppressions with reasons & expiry — **delivered in working tree**
+
+- **Policy `suppressions:`** — per-finding acceptances `{tool, rule?, path?, reason?, expires?}` (bounded, validated at policy load): matching findings are marked `suppressed`, remain fully visible (Markdown marker, SARIF `properties.suppressed`, HTML badge), and cannot block the severity gate; scores/required gates unchanged, composing with baselines. Report gains a `suppressions` metadata block (applied/expired counts + per-entry matches).
+- **Expiry is loud:** expired entries stop applying, appear in limitations and metadata, and `codeproof next` adds a "Renew or remove expired suppression(s)" action. Entries join the policy digest (`rules_changed` in compare) and `policy --diff-template` reports suppression-count changes.
+- **Advice consistency fix:** `_severity_entries` now mirrors the engine gate (skips baselined-existing and suppressed), so `next` no longer reports gate-neutral findings as blockers.
+- **`insights` drafts:** findings without a mechanical fix gain a review-only `suppression_policy` YAML draft (never written to disk); already-suppressed findings get none.
+- Tests in `tests/test_v120_suppressions.py`. Verified: 318 passed (1 skipped: Windows symlink), ruff/mypy clean, CI script gates pass. Version bumped to 1.20.0; tag/release remain maintainer steps.
+
+## Future roadmap (post-1.20)
 
 Direction from the 2026-12-12 audit: **stop adding surfaces; deepen the daily loop.**
 The engine and evidence model are mature; adoption mechanics were the gap.
@@ -236,13 +244,13 @@ Delivered: `checks.<tool>.config` wiring with containment validation, `scan --qu
 
 Delivered: coverage generation (`run:` config), `codeproof sbom` (argued as its own command rather than an `export` format, since an honest SBOM needs the lockfile, not report findings), and the detect-secrets built-in in the security preset. detect-secrets baselines (`checks.secrets.config`) remain a follow-up.
 
-### v1.20 candidate — Suppressions with reasons
+### v1.20 candidate — Suppressions with reasons — **delivered as v1.20.0 above**
 
-Per-finding suppressions `{tool, rule, path, reason, expires}` in policy (`.codeproofignore`-style entries), applied after cache like the baseline; suppressed findings listed separately (never deleted), expiry surfaced in `next`; `insights` may *draft* an entry (never writes policy). Builds directly on the v1.16 baseline machinery.
+Delivered: policy suppressions applied post-cache (findings never deleted), expiry surfaced in report metadata/limitations and `next`, insights suppression drafts that never write policy. Remaining follow-ups: detect-secrets baseline config, workspace UI for managing suppressions (deliberately CLI/policy-first).
 
 ### v2.0 candidate — Reviewed fixes
 
-Explicit `codeproof fix` (never during scan): clean-git-tree precondition, allowlist beyond single-line F401, `.codeproof/fix-receipt.json` with applied diffs, re-run of affected checks, fail-closed on drift. Deliberately late: fix-vs-suppress needs the v1.19 UX first.
+Explicit `codeproof fix` (never during scan): clean-git-tree precondition, allowlist beyond single-line F401, `.codeproof/fix-receipt.json` with applied diffs, re-run of affected checks, fail-closed on drift. Deliberately late: fix-vs-suppress decision UX now rests on the v1.20 suppressions.
 
 ### v2.1 candidate — Scale
 

@@ -132,3 +132,43 @@ Limitation: identity includes normalized message text, so editing a flagged
 line's message makes it `new` — the fail-safe direction (it blocks, then you
 regenerate the baseline). Marking happens after cache load, so `--cache`
 runs label states correctly and cached results are never polluted.
+
+## Suppress specific findings (policy suppressions)
+
+Baselines accept *everything* that existed at snapshot time. Suppressions
+accept *named* findings with a reason and an expiry, in the policy file:
+
+```yaml
+suppressions:
+  - tool: bandit
+    rule: B101
+    path: tests/            # exact file, or directory prefix (src/legacy covers src/legacy/a.py)
+    reason: assertions in tests are intentional
+    expires: "2027-01-01"   # optional ISO date
+```
+
+Semantics:
+
+- A suppression matches when the tool matches and, when set, the rule
+  matches exactly and the path matches exactly or by directory prefix.
+  Tool-less or path-less entries are rejected at policy load (exit 2);
+  paths must be repository-relative without `..`.
+- Matching findings gain `suppressed: true`, stay in every report format
+  (Markdown marks them, SARIF sets `properties.suppressed`, the HTML
+  viewer badges them), and cannot block the severity gate. Scores and
+  required gates are unchanged — same contract as baselines, and the two
+  compose (a finding can be both baselined and suppressed).
+- The report carries a `suppressions` block: applied/expired counts plus a
+  per-entry record (`tool`, `rule`, `path`, `reason`, `expires`, `matches`,
+  `expired`). Entries are bounded (200 per policy) and join the policy
+  digest, so `compare` surfaces suppression changes as `rules_changed`.
+- **Expiry is loud, not silent:** after `expires`, the entry stops applying
+  (findings count at full severity again), the report limitation names it,
+  and `codeproof next` adds a "Renew or remove expired suppression(s)"
+  action. Marking happens after cache load, like baselines.
+- `codeproof insights` may *draft* a suppression entry (YAML snippet) for
+  findings with no mechanical fix — review scope and justification, then
+  add it yourself. CodeProof never writes policy files.
+
+Prefer fixes over suppressions: every suppression is accepted risk with a
+name and a date on it. Review them in diffs like code.

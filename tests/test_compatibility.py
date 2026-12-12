@@ -296,6 +296,7 @@ def test_richer_normalization_bounds_hostile_fields_and_keeps_finding_shape():
         "line": None,
         "rule": "pytest",
         "baseline_state": None,
+        "suppressed": False,
     }
 
 

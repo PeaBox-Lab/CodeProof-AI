@@ -73,6 +73,7 @@ def _tool_version(name: str) -> str | None:
 MAX_RULE_FILE_BYTES = 1_048_576
 _POLICY_CONTEXT_KEYS = (
     "fail_under",
+    "suppressions",
     "severity_gate",
     "required_tools",
     "source_paths",

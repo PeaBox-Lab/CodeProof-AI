@@ -205,6 +205,12 @@ checks:
   ruff: {weight: 20}
   pytest: {weight: 40}
   coverage: {enabled: true, weight: 10, config: "80"}   # or "run:80" to generate coverage.xml via coverage run -m pytest first
+suppressions:                # accepted findings: visible, but cannot block the severity gate
+  - tool: bandit
+    rule: B101
+    path: tests/             # exact file or directory prefix
+    reason: assertions in tests are intentional
+    expires: "2027-01-01"    # ISO date; expired entries stop applying and are surfaced
   semgrep: {config: p/python}
   # ruff: {config: ruff.toml}   # contained local config files are honored for ruff, format, mypy, pytest, bandit
 ```
@@ -222,7 +228,7 @@ checks:
 ## GitHub Action
 
 ```yaml
-- uses: PeaBox-Lab/CodeProof-AI@v1.19.0
+- uses: PeaBox-Lab/CodeProof-AI@v1.20.0
   with:
     preset: balanced
     # policy-pack: .github/codeproof-policy.json  # optional; excludes preset

@@ -151,6 +151,14 @@ python scripts/check_packaging.py
   unchanged. `baseline verify` exits **0** on a valid baseline and **2** on
   invalid or changed input; `scan --baseline` with a missing/invalid file
   exits **2** before running checks. See [`baselines.md`](baselines.md).
+- Policy `suppressions` (schema-additive): entries `{tool, rule?, path?,
+  reason?, expires?}` (max 200, path repository-relative, expiry ISO date)
+  mark matching findings `suppressed: true` post-cache; they stay visible
+  everywhere (Markdown marker, SARIF `properties.suppressed`, HTML badge)
+  but cannot block the severity gate. Scores/required gates unchanged.
+  Expired entries stop applying and are reported in `suppressions`
+  metadata, limitations, and a `next` action. Reports without the field
+  load with `suppressions: null`. Invalid entries fail policy load (exit 2).
 - The built-in `format` check (via the `ruff` executable) is opt-in like
   `coverage`: it joins `TOOL_INFO`, doctor rows and the adapter registry
   without changing defaults, presets or scores for existing policies.

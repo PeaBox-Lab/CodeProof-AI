@@ -61,35 +61,38 @@ def test_insight_cites_evidence_and_drafts_only_a_safe_import(tmp_path):
     assert source.read_text(encoding="utf-8") == before
 
 
-def test_unsafe_or_unknown_patterns_do_not_produce_drafts(tmp_path):
+def test_unsafe_or_unknown_patterns_do_not_produce_fix_drafts(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src/app.py").write_text("import os\nprint('x')\n", encoding="utf-8")
+    # Traversal paths produce no draft of any kind.
     assert (
         insights_for(sample_report(path="../secret.py"), tmp_path)["insights"][0][
             "fix_draft"
         ]
         is None
     )
-    assert (
-        insights_for(sample_report(line=2), tmp_path)["insights"][0]["fix_draft"]
-        is None
-    )
+    # Unknown/non-mechanical patterns produce no fix diff, but since v1.20
+    # they offer a review-only suppression-policy draft instead.
+    draft = insights_for(sample_report(line=2), tmp_path)["insights"][0]["fix_draft"]
+    assert draft is not None and draft["kind"] == "suppression_policy"
     report = sample_report()
     report.results[0].findings[0].rule = "E999"
-    assert insights_for(report, tmp_path)["insights"][0]["fix_draft"] is None
-    assert insights_for(sample_report(), None)["insights"][0]["fix_draft"] is None
+    draft = insights_for(report, tmp_path)["insights"][0]["fix_draft"]
+    assert draft is not None and draft["kind"] == "suppression_policy"
+    # Suppression drafts are pure text from the report path; they do not
+    # need a readable source file, unlike mechanical fix drafts.
+    draft = insights_for(sample_report(), None)["insights"][0]["fix_draft"]
+    assert draft is not None and draft["kind"] == "suppression_policy"
     link = tmp_path / "src/link.py"
     try:
         link.symlink_to(tmp_path / "src/app.py")
     except OSError:
         pass
     else:
-        assert (
-            insights_for(sample_report(path="src/link.py"), tmp_path)["insights"][0][
-                "fix_draft"
-            ]
-            is None
-        )
+        draft = insights_for(sample_report(path="src/link.py"), tmp_path)["insights"][
+            0
+        ]["fix_draft"]
+        assert draft is not None and draft["kind"] == "suppression_policy"
 
 
 def test_status_only_results_still_get_cited_guidance():

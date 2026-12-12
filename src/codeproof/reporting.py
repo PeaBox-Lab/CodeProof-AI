@@ -55,6 +55,7 @@ def migrate_report(data: str | dict) -> dict:
         report.setdefault("policy", None)
         report.setdefault("policy_pack", None)
         report.setdefault("baseline", None)
+        report.setdefault("suppressions", None)
     elif version != "1.1":
         raise ValueError(f"Unsupported report schema: {version}")
     return report
@@ -108,10 +109,17 @@ def markdown(report: ScanReport, baseline: ScanReport | None = None) -> str:
             text += f"\n\n## {cell(result.name)} findings\n"
             for finding in result.findings:
                 location = f"{finding.path or ''}{':' + str(finding.line) if finding.line else ''}"
-                text += f"\n- {cell(finding.rule or finding.level)} · {cell(location)}: {cell(finding.message)}"
+                marker = " (suppressed)" if finding.suppressed else ""
+                text += f"\n- {cell(finding.rule or finding.level)} · {cell(location)}: {cell(finding.message)}{marker}"
     context = normalize_execution_context(report.execution_context)
     provenance = ""
-    if report.source_revision or report.tool_versions or context or report.baseline:
+    if (
+        report.source_revision
+        or report.tool_versions
+        or context
+        or report.baseline
+        or report.suppressions
+    ):
         provenance = "\n\n## Provenance\n"
         if report.source_revision:
             provenance += f"- Source revision: `{report.source_revision}`\n"
@@ -131,6 +139,13 @@ def markdown(report: ScanReport, baseline: ScanReport | None = None) -> str:
                 f"{baseline_info.get('existing', 0)} existing / {baseline_info.get('new', 0)} new · "
                 "checksum only, not a signature\n"
             )
+        if isinstance(report.suppressions, dict) and report.suppressions:
+            suppression_info = report.suppressions
+            provenance += (
+                f"- Suppressions: {suppression_info.get('applied', 0)} applied · "
+                f"{suppression_info.get('expired', 0)} expired "
+                "(findings stay visible)\n"
+            )
     comparison = _markdown_comparison(report, baseline) if baseline is not None else ""
     return (
         text
@@ -144,10 +159,12 @@ def markdown(report: ScanReport, baseline: ScanReport | None = None) -> str:
 
 def html(report: ScanReport, baseline: ScanReport | None = None):
     cards = []
+    suppressed_marker = '<span class="badge">suppressed</span>'
     for result in report.results:
         findings = "".join(
             f'<li><div class="finding-meta"><span>{escape(item.rule or item.level)}</span>'
-            f"<code>{escape(item.path or 'No file location')}{':' + str(item.line) if item.line else ''}</code></div>"
+            f"<code>{escape(item.path or 'No file location')}{':' + str(item.line) if item.line else ''}</code>"
+            f"{suppressed_marker if item.suppressed else ''}</div>"
             f"<p>{escape(item.message)}</p></li>"
             for item in result.findings
         )

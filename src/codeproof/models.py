@@ -58,6 +58,8 @@ class Finding(BaseModel):
     # Additive in schema 1.1+: set only while a baseline is active during a
     # scan. Older reports simply omit it (None) and remain valid.
     baseline_state: Literal["new", "existing"] | None = None
+    # Set while a policy suppression matches this finding during a scan.
+    suppressed: bool = False
 
 
 class CheckResult(BaseModel):
@@ -114,6 +116,7 @@ class ScanReport(BaseModel):
     policy: dict[str, Any] | None = None
     policy_pack: dict[str, Any] | None = None
     baseline: dict[str, Any] | None = None
+    suppressions: dict[str, Any] | None = None
     severity_gate: str = "off"
     severity_blocked: bool = False
     blocking_findings: list[str] = Field(default_factory=list)

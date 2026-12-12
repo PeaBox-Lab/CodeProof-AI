@@ -6,7 +6,7 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 TOOL_INFO = {
     "imports": ("Import smoke", "Executes each source module in a subprocess", None),
@@ -229,6 +229,86 @@ class CheckConfig(BaseModel):
     max_findings: int | None = Field(default=None, ge=1)
 
 
+def _clean_suppression_text(value: str | None, limit: int) -> str | None:
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if len(text) > limit or any(ord(char) < 32 for char in text):
+        raise ValueError(
+            f"suppression text must be at most {limit} printable characters"
+        )
+    return text
+
+
+class Suppression(BaseModel):
+    """One policy suppression: matching findings stay visible but cannot
+    block the severity gate. ``path`` matches exactly or as a directory
+    prefix; ``expires`` is an ISO date after which it stops applying."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tool: str
+    rule: str | None = None
+    path: str | None = None
+    reason: str | None = None
+    expires: str | None = None
+
+    @field_validator("tool")
+    @classmethod
+    def valid_tool(cls, value: str) -> str:
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", value or ""):
+            raise ValueError("suppression tool must be a valid check name")
+        return value
+
+    @field_validator("rule")
+    @classmethod
+    def clean_rule(cls, value: str | None) -> str | None:
+        return _clean_suppression_text(value, 120)
+
+    @field_validator("reason")
+    @classmethod
+    def clean_reason(cls, value: str | None) -> str | None:
+        return _clean_suppression_text(value, 200)
+
+    @field_validator("path")
+    @classmethod
+    def valid_path(cls, value: str | None) -> str | None:
+        text = _clean_suppression_text(value, 500)
+        if text is None:
+            return None
+        normalized = text.replace("\\", "/")
+        candidate = PurePosixPath(normalized)
+        if (
+            candidate.is_absolute()
+            or normalized.startswith("~")
+            or normalized.startswith("//")
+            or re.match(r"^[A-Za-z]:", normalized)
+            or ".." in candidate.parts
+        ):
+            raise ValueError(
+                "suppression path must be repository-relative without '..'"
+            )
+        return normalized
+
+    @field_validator("expires")
+    @classmethod
+    def valid_expires(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        text = value.strip()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+            raise ValueError("suppression expires must be an ISO date (YYYY-MM-DD)")
+        try:
+            from datetime import date
+
+            date.fromisoformat(text)
+        except ValueError as exc:
+            raise ValueError(f"invalid suppression expiry date: {text}") from exc
+        return text
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: Literal[1] = 1
@@ -244,6 +324,7 @@ class Config(BaseModel):
     # Repo-relative baseline file (created by `codeproof baseline create`).
     # Resolution and containment are enforced where the file is read.
     baseline: str | None = None
+    suppressions: list[Suppression] = Field(default_factory=list, max_length=200)
     plugins: list[str] = Field(default_factory=list)
     checks: dict[str, CheckConfig] = Field(default_factory=dict)
 
@@ -255,7 +336,11 @@ class Config(BaseModel):
             if not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", name):
                 raise ValueError(f"Invalid plugin name: {name}")
         allowed = set(TOOL_INFO) | set(self.plugins)
-        unknown = (set(self.checks) | set(self.required_tools)) - allowed
+        unknown = (
+            set(self.checks)
+            | set(self.required_tools)
+            | {item.tool for item in self.suppressions}
+        ) - allowed
         if unknown:
             raise ValueError("Unknown tools: " + ", ".join(sorted(unknown)))
         if not self.source_paths or not self.test_paths:
@@ -395,6 +480,7 @@ def migrate_policy(data: dict) -> dict:
     migrated.setdefault("version", 1)
     migrated.setdefault("severity_gate", "off")
     migrated.setdefault("baseline", None)
+    migrated.setdefault("suppressions", [])
     migrated.setdefault("cache_enabled", False)
     migrated.setdefault("max_output_bytes", 2_000_000)
     migrated.setdefault("plugins", [])

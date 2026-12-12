@@ -168,6 +168,16 @@ def policy_diff(name: str, local: Config) -> dict[str, Any]:
                 else "stricter gate: expect findings to block more often",
             )
         )
+    if len(getattr(local, "suppressions", [])) != len(expected.suppressions):
+        changes.append(
+            _field_change(
+                "suppressions",
+                len(expected.suppressions),
+                len(local.suppressions),
+                "suppressed findings stay visible but cannot block the severity "
+                "gate; confirm each is justified and unexpired",
+            )
+        )
     for field in ("source_paths", "test_paths", "timeout_seconds", "jobs"):
         if getattr(local, field) != getattr(expected, field):
             changes.append(
