@@ -102,6 +102,18 @@ def make_server(
             if length > 0:
                 self.rfile.read(min(length, 65536))
 
+        def _target_report(self, run_id: str | None, missing: str):
+            """Report for an explicit run id, else the latest completed run."""
+            if run_id:
+                return workspace.report(run_id)
+            completed = next(
+                (run for run in workspace.history() if run["status"] == "complete"),
+                None,
+            )
+            if completed is None:
+                raise KeyError(missing)
+            return workspace.report(completed["id"])
+
         def do_GET(self):
             if not self.valid_host():
                 self.respond({"error": "Host is not allowed"}, 403)
@@ -115,20 +127,7 @@ def make_server(
                 elif path == "/api/advice":
                     query = parse_qs(urlsplit(self.path).query)
                     run_id = query.get("run", [None])[0]
-                    if run_id:
-                        target = workspace.report(run_id)
-                    else:
-                        completed = next(
-                            (
-                                run
-                                for run in workspace.history()
-                                if run["status"] == "complete"
-                            ),
-                            None,
-                        )
-                        if completed is None:
-                            raise KeyError("No completed scan for advice")
-                        target = workspace.report(completed["id"])
+                    target = self._target_report(run_id, "No completed scan for advice")
                     payload = actions_for(target)
                     payload["actions"] = payload["actions"][:8]
                     for action in payload["actions"]:
@@ -140,20 +139,9 @@ def make_server(
                 elif path == "/api/insights":
                     query = parse_qs(urlsplit(self.path).query)
                     run_id = query.get("run", [None])[0]
-                    if run_id:
-                        target = workspace.report(run_id)
-                    else:
-                        completed = next(
-                            (
-                                run
-                                for run in workspace.history()
-                                if run["status"] == "complete"
-                            ),
-                            None,
-                        )
-                        if completed is None:
-                            raise KeyError("No completed scan for insights")
-                        target = workspace.report(completed["id"])
+                    target = self._target_report(
+                        run_id, "No completed scan for insights"
+                    )
                     payload = insights_for(target, workspace.root, limit=8)
                     self.respond(payload)
                 elif path == "/api/runs":
@@ -196,20 +184,7 @@ def make_server(
                         in {"1", "true", "yes"}
                         for key in ("staged", "whole_files")
                     }
-                    if run_id:
-                        target = workspace.report(run_id)
-                    else:
-                        completed = next(
-                            (
-                                run
-                                for run in workspace.history()
-                                if run["status"] == "complete"
-                            ),
-                            None,
-                        )
-                        if completed is None:
-                            raise KeyError("No completed scan to scope")
-                        target = workspace.report(completed["id"])
+                    target = self._target_report(run_id, "No completed scan to scope")
                     changes = git_changes(
                         workspace.root, base=base, staged=flags["staged"]
                     )
