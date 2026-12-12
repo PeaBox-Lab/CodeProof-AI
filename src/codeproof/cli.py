@@ -922,12 +922,56 @@ def scan(
             "--next/--no-next", help="Show a short next-actions summary after the scan"
         ),
     ] = True,
+    quiet: Annotated[
+        bool,
+        typer.Option(
+            "--quiet",
+            help="Suppress the results table and next-actions summary (report paths still printed)",
+        ),
+    ] = False,
+    json_summary: Annotated[
+        bool,
+        typer.Option(
+            "--json-summary",
+            help="Print a machine-readable JSON summary to stdout instead of the table",
+        ),
+    ] = False,
+    changed_only: Annotated[
+        bool,
+        typer.Option(
+            "--changed",
+            help="Scan only changed Python files (static checks; pytest/imports excluded)",
+        ),
+    ] = False,
+    changed_base: Annotated[
+        str,
+        typer.Option(
+            "--changed-base", help="Git revision to compare against for --changed"
+        ),
+    ] = "HEAD",
+    changed_staged: Annotated[
+        bool,
+        typer.Option(
+            "--changed-staged",
+            help="Use staged changes for --changed instead of the working tree",
+        ),
+    ] = False,
 ):
     """Run checks and write reports. Exit 0: policy passes; 1: fails; 2: invalid input."""
+    if quiet and json_summary:
+        raise typer.BadParameter("--quiet and --json-summary are mutually exclusive")
     plugin = plugin or []
     root = (path_option or path).resolve()
     metadata: dict[str, Any] | None = None
     active_baseline = None
+
+    def note(message: str) -> None:
+        # In --json-summary mode stdout must stay pure JSON; notes go to stderr.
+        if json_summary:
+            typer.echo(message, err=True)
+        else:
+            console.print(message, markup=False)
+
     if pack is not None:
         if any(
             (
@@ -937,17 +981,17 @@ def scan(
                 fail_under is not None,
                 bool(plugin),
                 baseline is not None,
+                changed_only,
             )
         ):
             raise typer.BadParameter(
                 "--pack cannot be combined with --config, --preset, --checks, "
-                "--fail-under, --plugin or --baseline"
+                "--fail-under, --plugin, --baseline or --changed"
             )
         cfg, metadata, _ = load_policy_pack(pack)
-        console.print(
+        note(
             f"Policy pack {metadata['name']} {metadata['version']} verified by "
-            "checksum; not signed",
-            markup=False,
+            "checksum; not signed"
         )
     else:
         cfg = policy(root, config)
@@ -961,7 +1005,7 @@ def scan(
                     cfg.plugins.append(name)
         if preset is not None:
             if checks is not None:
-                console.print("--checks was provided; preset selection was ignored.")
+                note("--checks was provided; preset selection was ignored.")
             else:
                 cfg = preset_config(preset.value, cfg)
         if checks is not None:
@@ -974,14 +1018,46 @@ def scan(
                 cfg.checks.setdefault(name, CheckConfig(weight=10))
             for name, check in cfg.checks.items():
                 check.enabled = name in selected
+        if changed_only:
+            from .changes import git_changes
+
+            change_set = git_changes(root, base=changed_base, staged=changed_staged)
+            if not change_set.available:
+                raise typer.BadParameter(
+                    f"Cannot determine changed files: {change_set.error}"
+                )
+            py_files = sorted(
+                path
+                for path in change_set.files
+                if path.endswith(".py") and (root / path).is_file()
+            )
+            if not py_files:
+                note("No changed Python files; nothing to scan in --changed mode.")
+                raise typer.Exit(0)
+            # Scope execution, not evidence: static checks run on the changed
+            # files only. Test/import execution is excluded (and dropped from
+            # required gates for this run); the saved report records the
+            # scoped policy, so a full scan remains the repository gate.
+            cfg.source_paths = py_files
+            for name in ("pytest", "imports"):
+                if name in cfg.checks:
+                    cfg.checks[name].enabled = False
+            cfg.required_tools = [
+                tool for tool in cfg.required_tools if tool not in ("pytest", "imports")
+            ]
+            note(
+                f"Changed-only scan: {len(py_files)} Python file(s) vs "
+                f"{changed_base}{' (staged)' if changed_staged else ''}; "
+                "pytest/imports excluded. The report records this scoped "
+                "policy; run a full scan for the repository gate."
+            )
         active_baseline = cli_baseline(root, cfg, baseline)
         if active_baseline is not None:
-            console.print(
+            note(
                 f"Baseline {active_baseline[1]} verified by checksum; existing "
-                "findings cannot block the severity gate",
-                markup=False,
+                "findings cannot block the severity gate"
             )
-    with console.status("Running repository checks…"):
+    if quiet or json_summary:
         report = execute(
             root,
             cfg,
@@ -991,15 +1067,57 @@ def scan(
             metadata,
             baseline=active_baseline,
         )
-    print_report(report)
+    else:
+        with console.status("Running repository checks…"):
+            report = execute(
+                root,
+                cfg,
+                fail_under,
+                jobs,
+                cache_enabled,
+                metadata,
+                baseline=active_baseline,
+            )
     destinations = write(report, root / output, format.value)
-    for destination in destinations:
-        console.print(f"Report: {destination}")
-    if show_next:
-        print_next_actions(
-            report,
-            next((item for item in destinations if item.suffix == ".json"), None),
+    if json_summary:
+        typer.echo(
+            json.dumps(
+                {
+                    "score": report.score,
+                    "grade": report.grade,
+                    "policy_passed": report.policy_passed,
+                    "fail_under": report.fail_under,
+                    "severity_gate": report.severity_gate,
+                    "severity_blocked": report.severity_blocked,
+                    "changed_only": changed_only,
+                    "results": [
+                        {
+                            "name": result.name,
+                            "status": result.status.value,
+                            "required": result.required,
+                            "summary": result.summary,
+                            "duration_seconds": result.duration_seconds,
+                            "findings": len(result.findings),
+                        }
+                        for result in report.results
+                    ],
+                    "reports": [str(destination) for destination in destinations],
+                },
+                indent=2,
+            )
         )
+    elif quiet:
+        for destination in destinations:
+            console.print(f"Report: {destination}")
+    else:
+        print_report(report)
+        for destination in destinations:
+            console.print(f"Report: {destination}")
+        if show_next:
+            print_next_actions(
+                report,
+                next((item for item in destinations if item.suffix == ".json"), None),
+            )
     raise typer.Exit(0 if report.policy_passed else 1)
 
 

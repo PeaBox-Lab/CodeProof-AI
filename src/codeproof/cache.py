@@ -17,7 +17,12 @@ from pathlib import Path
 
 from . import __version__
 from .adapters import LOCKFILES
-from .config import CheckConfig, Config
+from .config import (
+    CheckConfig,
+    Config,
+    contained_config_file,
+    semgrep_local_config,
+)
 from .files import EXCLUDED
 from .models import CheckResult
 
@@ -75,10 +80,56 @@ def workspace_fingerprint(root: Path, cfg: Config) -> str:
         candidate = root / name
         if candidate.is_file():
             files.add(candidate)
+    # Tool configuration influences results even when it lives outside the
+    # source paths: conventional root configs (which the tools read by
+    # default) and any contained file a check explicitly references.
+    for name in (
+        "pyproject.toml",
+        "ruff.toml",
+        ".ruff.toml",
+        "mypy.ini",
+        "setup.cfg",
+        "pytest.ini",
+        "tox.ini",
+        ".bandit.yaml",
+        "bandit.yaml",
+    ):
+        candidate = root / name
+        if candidate.is_file() and not candidate.is_symlink():
+            files.add(candidate)
+    for check_name, check in cfg.checks.items():
+        if not check.enabled or not check.config:
+            continue
+        if check_name == "semgrep":
+            local = semgrep_local_config(root, check.config)
+            if local is not None and local.is_dir():
+                for directory, folders, names in os.walk(local, followlinks=False):
+                    folders[:] = sorted(
+                        name
+                        for name in folders
+                        if name not in EXCLUDED
+                        and not (Path(directory) / name).is_symlink()
+                    )
+                    for name in sorted(names):
+                        candidate = Path(directory) / name
+                        if candidate.is_file() and not candidate.is_symlink():
+                            files.add(candidate)
+            elif local is not None:
+                files.add(local)
+        else:
+            local = contained_config_file(root, check.config)
+            if local is not None:
+                files.add(local)
+
+    def sort_key(item: Path) -> str:
+        try:
+            return str(item.relative_to(root))
+        except ValueError:
+            return str(item)
 
     digest = hashlib.sha256()
-    for path in sorted(files, key=lambda item: str(item.relative_to(root))):
-        relative = str(path.relative_to(root))
+    for path in sorted(files, key=sort_key):
+        relative = sort_key(path)
         digest.update(relative.encode("utf-8", errors="replace"))
         digest.update(_hash_file(path, relative).encode())
     return digest.hexdigest()

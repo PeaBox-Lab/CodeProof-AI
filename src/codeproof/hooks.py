@@ -36,7 +36,7 @@ def block(preset: str = "fast") -> str:
             "# remove with `codeproof hook uninstall`. Runs the same policy",
             "# as `codeproof scan`; a failing policy blocks the commit.",
             'cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 1',
-            f"codeproof scan . --preset {preset} --format json --no-next",
+            f"codeproof scan . --preset {preset} --format json --no-next --quiet",
             END_MARKER,
         ]
     )

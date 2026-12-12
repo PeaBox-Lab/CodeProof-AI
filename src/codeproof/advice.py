@@ -24,8 +24,22 @@ from .config import (
 from .models import CheckResult, Finding, ScanReport, Status
 
 SCHEMA_VERSION = "1.0"
-EXECUTION_TOOLS = {"pytest", "mypy", "imports", "pip-audit", "coverage"}
-NETWORK_TOOLS = {"semgrep", "pip-audit"}
+# Fallbacks for tools with no registered adapter. Registered adapters —
+# built-in or plugin — are the single source of truth for consent flags
+# (see extensions.register_builtins); these sets only cover suggestions
+# that name a tool which is not loaded.
+_FALLBACK_EXECUTION_TOOLS = {"imports", "mypy", "pip-audit", "pytest"}
+_FALLBACK_NETWORK_TOOLS = {"pip-audit", "semgrep"}
+
+
+def _tool_flags(tool: str | None) -> tuple[bool, bool]:
+    """Return ``(executes_code, network)`` for a tool, registry-first."""
+    from .extensions import registry
+
+    adapter = registry.get(tool) if tool else None
+    if adapter is not None:
+        return bool(adapter.executes_code), bool(adapter.network)
+    return tool in _FALLBACK_EXECUTION_TOOLS, tool in _FALLBACK_NETWORK_TOOLS
 
 
 def _arg(value: Any) -> str:
@@ -69,21 +83,24 @@ def _spec(command: str, *, tool: str | None = None) -> dict[str, Any]:
     install = (
         argv[:3] == ["python", "-m", "pip"] and len(argv) > 3 and argv[3] == "install"
     )
+    executes_code, uses_network = _tool_flags(tool)
     execution = (
         install
-        or tool in EXECUTION_TOOLS
+        or executes_code
         or "pytest" in argv
         or "mypy" in argv
         or "imports" in argv
     )
     if tool == "semgrep":
+        # Semgrep network use depends on the configured rule source, which
+        # the generic adapter flag cannot express.
         index = argv.index("--config") if "--config" in argv else -1
         config = argv[index + 1] if index >= 0 and index + 1 < len(argv) else "auto"
         network = install or semgrep_uses_network(config)
     else:
         network = (
             install
-            or tool in NETWORK_TOOLS
+            or uses_network
             or ("--config" in argv and "auto" in argv)
             or "pip-audit" in argv
         )

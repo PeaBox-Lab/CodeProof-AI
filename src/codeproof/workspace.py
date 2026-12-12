@@ -90,21 +90,24 @@ AGGREGATE_FORMATS = {
     "html": ("text/html", "html"),
 }
 
+# Workspace profiles are aliases over the CLI presets: tool selection is
+# derived from PRESETS so the two vocabularies cannot drift apart. Profile
+# keys/labels stay stable for API and UI compatibility.
 PROFILES = {
     "quality": {
         "label": "Code quality",
         "description": "Lint, types, tests and security before you commit.",
-        "tools": ["syntax", "ruff", "mypy", "pytest", "bandit"],
+        "tools": list(PRESETS["balanced"]["weights"]),
     },
     "quick": {
         "label": "Fast feedback",
         "description": "Static checks plus your required policy gates.",
-        "tools": ["syntax", "ruff", "mypy"],
+        "tools": list(PRESETS["fast"]["weights"]),
     },
     "security": {
         "label": "Security review",
         "description": "Security patterns and dependency vulnerabilities.",
-        "tools": ["syntax", "bandit", "semgrep", "pip-audit"],
+        "tools": list(PRESETS["security"]["weights"]),
     },
     "policy": {
         "label": "Repository policy",

@@ -1,7 +1,7 @@
 - id: codeproof
   name: CodeProof
   description: Evidence-backed Python repository checks (fast preset by default)
-  entry: codeproof scan . --preset fast --format json --no-next
+  entry: codeproof scan . --preset fast --format json --no-next --quiet
   language: system
   pass_filenames: false
   always_run: true

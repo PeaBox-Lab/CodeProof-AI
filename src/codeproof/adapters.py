@@ -13,7 +13,12 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from .config import normalize_severity, semgrep_local_config, semgrep_uses_network
+from .config import (
+    contained_config_file,
+    normalize_severity,
+    semgrep_local_config,
+    semgrep_uses_network,
+)
 from .files import python_files
 from .models import CheckResult, Finding, Status
 from .process import run_bounded
@@ -463,6 +468,44 @@ def run(
     cmd = commands.get(name)
     if not cmd:
         return CheckResult(name=name, status=Status.skipped, summary="unknown adapter")
+    # Per-check config files (`checks.<tool>.config`): honored for the tools
+    # that accept one, validated as contained local files first, and never
+    # silently ignored. pip-audit has no config-file option, so setting one
+    # is an explicit unavailable result rather than a silent no-op.
+    config_evidence: dict[str, str] = {}
+    config_flags = {
+        "ruff": "--config",
+        "format": "--config",
+        "mypy": "--config-file",
+        "pytest": "-c",
+        "bandit": "-c",
+    }
+    if name == "pip-audit" and cfg:
+        return CheckResult(
+            name=name,
+            status=Status.unavailable,
+            command=cmd,
+            summary=(
+                "pip-audit does not accept a CodeProof config file; "
+                "remove checks.pip-audit.config"
+            ),
+        )
+    if name in config_flags and cfg:
+        resolved_config = contained_config_file(root, cfg)
+        display = [*cmd, config_flags[name], cfg[:500]]
+        if resolved_config is None:
+            return CheckResult(
+                name=name,
+                status=Status.unavailable,
+                command=display,
+                summary=(
+                    f"{name} config must be a contained local file inside "
+                    f"the repository: {cfg[:120]}"
+                ),
+            )
+        relative_config = resolved_config.relative_to(root.resolve()).as_posix()
+        cmd = [*cmd, config_flags[name], relative_config]
+        config_evidence = {"config": relative_config}
     if name == "semgrep":
         local_rules = semgrep_local_config(root, cfg)
         if local_rules is not None:
@@ -521,7 +564,7 @@ def run(
         if name == "pip-audit" and audit_evidence:
             for finding in findings:
                 finding.path = audit_evidence["manifest"]
-        evidence: dict[str, Any] = {**audit_evidence, **detail}
+        evidence: dict[str, Any] = {**audit_evidence, **config_evidence, **detail}
         if cp.truncated:
             evidence["output_truncated"] = True
         if name == "pytest":

@@ -9,9 +9,9 @@ from typing import Any
 from . import __version__
 from .config import (
     SEVERITY_RANK,
+    contained_config_file,
     normalize_severity,
     semgrep_local_config,
-    semgrep_uses_network,
     tool_executable,
 )
 from .extensions import (
@@ -120,20 +120,21 @@ def _execution_context(
         "platform": f"{platform.system()} {platform.machine()}".strip(),
         "rule_digests": {"policy": _context_digest(policy)},
     }
-    semgrep = cfg.checks.get("semgrep")
-    if semgrep and semgrep.enabled and semgrep.config:
-        config = semgrep.config[:500]
-        digest = None
-        local = semgrep_local_config(root, semgrep.config)
-        if local is not None:
-            digest = _file_digest(local)
-        elif not semgrep_uses_network(semgrep.config):
-            # Invalid local paths are not hashed as files, but the config string
-            # is bounded before it contributes to the digest.
-            digest = None
-        context["rule_digests"]["semgrep"] = digest or _context_digest(
-            {"config": config}
-        )
+    # Every check with a config gets a digest: the contained file's content
+    # when it resolves locally, otherwise a digest of the bounded config
+    # string (remote Semgrep references, invalid local paths). A changed
+    # config file therefore surfaces in `compare` as rules_changed.
+    for tool in ("ruff", "format", "mypy", "pytest", "bandit", "semgrep"):
+        check = cfg.checks.get(tool)
+        if not (check and check.enabled and check.config):
+            continue
+        config = check.config[:500]
+        if tool == "semgrep":
+            local = semgrep_local_config(root, check.config)
+        else:
+            local = contained_config_file(root, check.config)
+        digest = _file_digest(local) if local is not None else None
+        context["rule_digests"][tool] = digest or _context_digest({"config": config})
     if baseline_sha256:
         # A changed baseline changes which findings can block, so comparison
         # should surface it alongside rule/policy changes.

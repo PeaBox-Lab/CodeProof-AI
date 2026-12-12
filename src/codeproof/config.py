@@ -112,14 +112,14 @@ def semgrep_uses_network(config: str | None) -> bool:
     return lowered.startswith(SEMGREP_REMOTE_PREFIXES) or "://" in value or "," in value
 
 
-def semgrep_local_config(root: Path, config: str | None) -> Path | None:
-    """Resolve a contained local rule file/directory, or return None.
+def _contained_path(root: Path, config: str | None) -> Path | None:
+    """Resolve a repo-relative path that stays inside ``root``, or return None.
 
-    Remote references and invalid local paths are deliberately not resolved
-    here. Local candidates stay inside ``root``, never traverse symlinks and
-    are bounded before they are passed to Semgrep or hashed for provenance.
+    Absolute paths, ``~``, drive prefixes, ``..`` segments and symlinked
+    components are all rejected; the resolved target must exist inside the
+    (resolved) root. Shared by Semgrep rules and per-check config files.
     """
-    if semgrep_uses_network(config) or config is None:
+    if config is None:
         return None
     value = config.strip()
     if (
@@ -151,6 +151,42 @@ def semgrep_local_config(root: Path, config: str | None) -> Path | None:
     except (OSError, RuntimeError, ValueError):
         return None
     if resolved != base and base not in resolved.parents:
+        return None
+    return resolved
+
+
+_MAX_CONFIG_FILE_BYTES = 1_048_576
+
+
+def contained_config_file(root: Path, config: str | None) -> Path | None:
+    """Resolve a contained local config *file* for a check, or return None.
+
+    Used for ``checks.<tool>.config`` on ruff, format, mypy, pytest and
+    bandit: the value must be a bounded regular file inside the repository,
+    never a symlink, URL, directory or path outside the root.
+    """
+    resolved = _contained_path(root, config)
+    if resolved is None or resolved.is_symlink() or not resolved.is_file():
+        return None
+    try:
+        if resolved.stat().st_size > _MAX_CONFIG_FILE_BYTES:
+            return None
+    except OSError:
+        return None
+    return resolved
+
+
+def semgrep_local_config(root: Path, config: str | None) -> Path | None:
+    """Resolve a contained local rule file/directory, or return None.
+
+    Remote references and invalid local paths are deliberately not resolved
+    here. Local candidates stay inside ``root``, never traverse symlinks and
+    are bounded before they are passed to Semgrep or hashed for provenance.
+    """
+    if semgrep_uses_network(config) or config is None:
+        return None
+    resolved = _contained_path(root, config)
+    if resolved is None:
         return None
 
     count = 0

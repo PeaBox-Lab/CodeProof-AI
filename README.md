@@ -115,6 +115,9 @@ codeproof policy --migrate --json         # show legacy fields explicitly
 codeproof templates --json                # list reviewable policy templates
 codeproof policy --diff-template team     # review local policy vs a template
 codeproof scan . --checks ruff,pytest     # run an explicit subset
+codeproof scan . --changed                # static checks on changed .py files only (pre-commit friendly)
+codeproof scan . --quiet --format json    # report paths only, no table (hooks/scripts)
+codeproof scan . --json-summary           # one machine-readable JSON object on stdout
 codeproof scan . --plugin license --checks ruff,pytest,license
 codeproof projects . --json                # discover monorepo projects
 codeproof aggregate . --project api        # per-project scans + aggregate evidence
@@ -200,6 +203,7 @@ checks:
   pytest: {weight: 40}
   coverage: {enabled: true, weight: 10, config: "80"}
   semgrep: {config: p/python}
+  # ruff: {config: ruff.toml}   # contained local config files are honored for ruff, format, mypy, pytest, bandit
 ```
 
 - Weights are relative. Required checks must pass even at weight 0.
@@ -215,7 +219,7 @@ checks:
 ## GitHub Action
 
 ```yaml
-- uses: PeaBox-Lab/CodeProof-AI@v1.16.0
+- uses: PeaBox-Lab/CodeProof-AI@v1.17.0
   with:
     preset: balanced
     # policy-pack: .github/codeproof-policy.json  # optional; excludes preset

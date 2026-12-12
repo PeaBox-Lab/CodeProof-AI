@@ -154,6 +154,26 @@ python scripts/check_packaging.py
 - The built-in `format` check (via the `ruff` executable) is opt-in like
   `coverage`: it joins `TOOL_INFO`, doctor rows and the adapter registry
   without changing defaults, presets or scores for existing policies.
+- `checks.<tool>.config` is honored for ruff/format (`--config`), mypy
+  (`--config-file`), pytest/bandit (`-c`) and semgrep: the value must be a
+  contained local file inside the repository (no absolute/traversal/symlink
+  paths, bounded size); anything else makes that check `unavailable` with a
+  named reason instead of being silently ignored. `pip-audit` has no
+  config-file option, so setting `checks.pip-audit.config` is an explicit
+  `unavailable`. Resolved config files join `execution_context` digests and
+  the cache fingerprint, so edits invalidate cached results and surface in
+  `compare` as `rules_changed`.
+- `scan --quiet` suppresses the table/next-actions (report paths remain);
+  `scan --json-summary` prints exactly one JSON object to stdout (notes go
+  to stderr). The two are mutually exclusive (exit **2**). Exit codes are
+  unchanged.
+- `scan --changed [--changed-base REV] [--changed-staged]` scopes execution
+  to changed `.py` files for static checks and excludes pytest/imports
+  (also dropped from required gates for that run); the saved report records
+  the scoped policy. It exits **0** with a "nothing to scan" note when no
+  Python files changed, **2** outside a git repository, and cannot be
+  combined with `--pack`. A changed-only pass is a pre-commit aid, not the
+  repository gate — run a full `scan` for release decisions.
 - `watch` is an interactive feedback loop, not a gate: it exits **0** when
   stopped with Ctrl+C or when `--max-runs` is reached, regardless of the last
   policy result. `findings` and `trend` are inspection commands (exit **0**,

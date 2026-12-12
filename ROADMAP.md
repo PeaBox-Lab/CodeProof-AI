@@ -1,6 +1,6 @@
 # CodeProof-AI — 10-Release Roadmap
 
-Current release: **1.16.0 — Consolidation & daily-driver workflows** (v1.7–v1.15 candidates consolidated under one version, plus the developer loop below; tag/release pending — see v1.16.0 entry). Previous release line: 1.6.0 switchable local workspace.
+Current release: **1.17.0 — Config wiring & scriptable scans** (see v1.17 entry below; tag/release pending). Previous: 1.16.0 consolidation & daily-driver workflows.
 
 ## Guiding principles
 
@@ -197,17 +197,22 @@ Full codebase audit (2026-12-12, `docs/audit.md` addendum) followed by the first
 - **`codeproof findings`** (filter a saved report by tool/severity/rule/path/message, text or `--json` without rerunning) and **`codeproof trend`** (workspace-history score sparkline + delta, text or `--json`) — both read-only inspection commands.
 - New tests: `tests/test_daily_workflow.py`, `tests/test_baseline_gate.py`, tail-buffer regression in `tests/test_performance.py`; packaging asset list extended (`baseline.py`, `hooks.py`, `watch.py`). Verified in working tree: 265 passed, Ruff check/format clean (also under the CI-pinned ruff 0.17.4), mypy clean, SARIF/viewer/i18n/a11y/packaging scripts pass.
 
-## Future roadmap (post-1.16)
+### v1.17.0 — Config wiring & scriptable scans — **delivered in working tree**
+
+- **`checks.<tool>.config` is honored** for ruff/format (`--config`), mypy (`--config-file`), pytest/bandit (`-c`): values must be contained local files inside the repository (shared `_contained_path` validation with Semgrep; absolute/traversal/symlink/oversized values make the check `unavailable` with a named reason — never launched, never silently ignored). `pip-audit` config is an explicit `unavailable` (the tool has no config-file option). Resolved configs are recorded in check evidence, digested into `execution_context.rule_digests`, and folded into the cache fingerprint together with conventional root tool configs (`pyproject.toml`, `ruff.toml`, `mypy.ini`, `pytest.ini`, …) so edits invalidate cached results.
+- **`scan --quiet`** (report paths only) for hooks/scripts — the managed pre-commit block and `.pre-commit-hooks.yaml` now use it — and **`scan --json-summary`** (exactly one JSON object on stdout; notes move to stderr; mutually exclusive with `--quiet`).
+- **`scan --changed [--changed-base REV] [--changed-staged]`** execution scoping: static checks run on changed `.py` files only, pytest/imports excluded and dropped from required gates for that run, scoped policy recorded in the report. Clean tree exits 0 with a "nothing to scan" note; outside a git repo exits 2; incompatible with `--pack`.
+- **Consent & vocabulary unification:** advice/monorepo consent flags now derive from the adapter registry (single source of truth; Semgrep's config-dependent network classification retained). This also corrects `coverage` being flagged as code-executing (it only parses XML). Workspace `PROFILES` tool lists are derived from the CLI `PRESETS` (profile keys/labels unchanged for API compatibility).
+- Tests in `tests/test_v117_workflows.py`. Verified: 289 passed (1 skipped: Windows symlink creation), ruff check/format clean, mypy clean, CI script gates pass, `--changed` dogfooded on this repository. Version bumped to 1.17.0 (README Action pin updated); tag/release remain maintainer steps.
+
+## Future roadmap (post-1.17)
 
 Direction from the 2026-12-12 audit: **stop adding surfaces; deepen the daily loop.**
 The engine and evidence model are mature; adoption mechanics were the gap.
 
-### v1.17 candidate — Config wiring & scriptable scans
+### v1.17 candidate — Config wiring & scriptable scans — **delivered as v1.17.0 above**
 
-- Wire `checks.<tool>.config` through ruff (`--config`), mypy (`--config-file`), pytest (`-c`) and bandit (`-c`) with the same containment validation Semgrep already has. Today the field is silently ignored for those tools (audit B-5) — a silent no-op policy is the worst config bug class.
-- `scan --quiet` / `scan --json` stdout summary (machine-readable result line; report files still written) for pre-commit/CI scripting.
-- `scan --changed` execution scoping: static checks run on changed `.py` files only (via the existing `changes.git_changes`), test execution excluded with a stated limitation — saves real time on large repos.
-- Unify workspace PROFILES vs CLI PRESETS vocabulary (aliases), and the three consent-flag definitions into one source of truth.
+Delivered: `checks.<tool>.config` wiring with containment validation, `scan --quiet`/`--json-summary`, `scan --changed` execution scoping, registry-derived consent flags, and presets-derived workspace profiles. Remaining follow-ups in this theme: per-path/per-rule policy excludes (see v1.19 suppressions), and surfacing the two noted workspace hardening items (scan repo-switch race capture, non-loopback bind warning).
 
 ### v1.18 candidate — Coverage generation, SBOM, secrets
 
