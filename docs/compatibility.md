@@ -151,6 +151,18 @@ python scripts/check_packaging.py
   unchanged. `baseline verify` exits **0** on a valid baseline and **2** on
   invalid or changed input; `scan --baseline` with a missing/invalid file
   exits **2** before running checks. See [`baselines.md`](baselines.md).
+- `codeproof fix` is the only writing command and is never invoked by
+  scans: preview by default (writes nothing, exit **0**); `--apply`
+  requires a clean git tree (or `--allow-dirty`, recorded in the receipt),
+  re-checks each target line against the preview (drift fails closed per
+  file), writes byte-exact (CRLF preserved), re-runs Ruff on touched
+  files (drafted finding must be gone and no new undefined-name error may
+  appear), and records `.codeproof/fix-receipt.json` (schema **1.0**:
+  applied diffs, before/after SHA-256, failures, verification). Exit **0**
+  applied+verified, **1** application/verification failure, **2** invalid
+  input including a dirty tree without `--allow-dirty`. The draft
+  allowlist is single-line unused-import removal (plain, aliased, and
+  multi-name from-imports with the reported symbol verified).
 - Policy `suppressions` (schema-additive): entries `{tool, rule?, path?,
   reason?, expires?}` (max 200, path repository-relative, expiry ISO date)
   mark matching findings `suppressed: true` post-cache; they stay visible

@@ -70,15 +70,39 @@ A `fix_draft` is generated only when **all** of these hold:
 - the tool is Ruff and the rule is `F401`;
 - the report gives a relative path inside `--root`;
 - the file is a regular file, not a symlink, and is at most 512 KB;
-- the cited line exists and is exactly a single-name `import X` or
-  `from X import Y` statement.
+- the cited line exists and is exactly a single-line import statement:
+  `import X[.Y] [as Z]`, `from X import Y [as Z]`, or a single-line
+  multi-name `from X import A, B` (parenthesized or not) where the symbol
+  Ruff reported as unused is the one removed. The draft carries the bound
+  name, the replacement line (`updated_line`, `null` to delete the line)
+  and a human-readable `detail`.
 
-Everything else gets steps and citations but `fix_draft: null`. That covers
-multi-name imports, aliases, syntax errors, type errors, test failures, security
-findings and dependency advisories — those need human judgment.
+Everything else gets steps and citations but `fix_draft: null` (or a
+suppression-policy draft, see below). That covers multi-line imports,
+trailing comments, comma imports (`import os, sys`), syntax errors, type
+errors, test failures, security findings and dependency advisories — those
+need human judgment.
 
-Drafts are unified diffs with `applied: false`. They are suggestions to review
-and apply yourself; CodeProof has no apply mode.
+Drafts are unified diffs with `applied: false`. Insights themselves never
+write files; the separate, explicit `codeproof fix` command (below) is the
+only apply path.
+
+## Applying drafts: `codeproof fix`
+
+```bash
+codeproof fix report.json --root .            # preview diffs, writes nothing
+codeproof fix report.json --root . --apply    # apply on a clean git tree
+```
+
+`fix --apply` refuses on a dirty tree unless `--allow-dirty` is passed
+(recorded in the receipt), re-checks each target line against the
+previewed original (drift fails closed per file, other files still
+apply), writes byte-exact (CRLF preserved), then re-runs Ruff on touched
+files: the drafted finding must be gone and no new undefined-name error
+may appear. Every run writes `.codeproof/fix-receipt.json` with applied
+diffs, before/after SHA-256 hashes, failures and the verification
+outcome. Exit codes: 0 applied+verified (or preview), 1
+application/verification failure, 2 invalid input including dirty tree.
 
 ## Limits
 

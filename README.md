@@ -134,6 +134,8 @@ codeproof compare before.json after.json   # new / resolved / moved findings
 codeproof changed . --json                 # findings on changed git lines
 codeproof next report.json --json          # deterministic, evidence-backed to-do list
 codeproof insights report.json --root .    # evidence-cited guidance + safe diff drafts
+codeproof fix report.json --root .         # preview allowlisted fixes (writes nothing)
+codeproof fix report.json --root . --apply # apply on a clean git tree + receipt + ruff re-verify
 codeproof history . --format csv           # export local run history
 codeproof annotate report.json --summary "$GITHUB_STEP_SUMMARY"
 codeproof findings report.json --severity high --tool ruff --json  # filter saved findings
@@ -228,7 +230,7 @@ suppressions:                # accepted findings: visible, but cannot block the 
 ## GitHub Action
 
 ```yaml
-- uses: PeaBox-Lab/CodeProof-AI@v1.20.0
+- uses: PeaBox-Lab/CodeProof-AI@v2.0.0
   with:
     preset: balanced
     # policy-pack: .github/codeproof-policy.json  # optional; excludes preset

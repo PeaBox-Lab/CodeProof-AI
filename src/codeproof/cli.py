@@ -1628,6 +1628,111 @@ def insights_command(
         console.print(f"   {draft['warning']}", markup=False)
 
 
+@app.command("fix")
+def fix_command(
+    report: Annotated[Path, typer.Argument(help="Saved codeproof-report.json")],
+    root: Annotated[
+        Path, typer.Option(help="Repository root the drafts apply to")
+    ] = Path("."),
+    apply_flag: Annotated[
+        bool,
+        typer.Option(
+            "--apply",
+            help="Write the previewed drafts (requires a clean git tree unless --allow-dirty)",
+        ),
+    ] = False,
+    allow_dirty: Annotated[
+        bool,
+        typer.Option(
+            "--allow-dirty",
+            help="Apply even with uncommitted changes (recorded in the receipt)",
+        ),
+    ] = False,
+    receipt: Annotated[
+        Path | None,
+        typer.Option(
+            "--receipt", help="Receipt file (default: .codeproof/fix-receipt.json)"
+        ),
+    ] = None,
+):
+    """Preview or apply allowlisted mechanical fixes from a saved report.
+
+    Preview (default) writes nothing. --apply writes only the allowlisted
+    drafts (currently unused-import removal), refuses on a dirty git tree
+    unless --allow-dirty is passed, verifies each file's target line still
+    matches the preview, re-runs Ruff on touched files, and records
+    everything in a fix receipt. Exit 0: preview shown or fixes applied
+    and verified; 1: application or verification failed; 2: invalid input
+    (including a dirty tree without --allow-dirty).
+    """
+    from .fix import run_fix, write_receipt
+
+    repository = root.resolve()
+    if not repository.is_dir():
+        raise typer.BadParameter(f"Repository directory does not exist: {root}")
+    cfg = policy(repository)
+    saved = read_report(report)
+    try:
+        outcome = run_fix(
+            saved,
+            repository,
+            apply=apply_flag,
+            allow_dirty=allow_dirty,
+            timeout=cfg.timeout_seconds,
+            max_output_bytes=cfg.max_output_bytes,
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    drafts = outcome["drafts"]
+    console.print(
+        f"{len(drafts)} applicable fix draft(s) from {report.name}.", markup=False
+    )
+    if not drafts:
+        console.print(
+            "No allowlisted fixes for this report; nothing changed.", markup=False
+        )
+        return
+    verb = "Applying" if apply_flag else "Preview (no files written)"
+    console.print(f"{verb}:", markup=False)
+    for draft in drafts:
+        console.print(
+            f"  {draft['path']}:{draft['line']} — {draft.get('detail', draft['kind'])}",
+            markup=False,
+        )
+        lines = draft["diff"].splitlines()
+        for line in lines[:16]:
+            console.print(f"    {line}", markup=False)
+        if len(lines) > 16:
+            console.print(f"    … {len(lines) - 16} more diff line(s)", markup=False)
+    if not apply_flag:
+        console.print(
+            "Preview only. Re-run with --apply on a clean git tree to write these fixes.",
+            markup=False,
+        )
+        return
+    destination = receipt.resolve() if receipt is not None else None
+    try:
+        receipt_path = write_receipt(repository, outcome["receipt"], destination)
+    except OSError as exc:
+        raise typer.BadParameter(
+            f"Fixes were applied but the receipt could not be written: {exc}"
+        ) from exc
+    console.print(
+        f"Applied {len(outcome['applied'])} fix(es); {len(outcome['failures'])} failure(s).",
+        markup=False,
+    )
+    verification = outcome["verification"] or {}
+    console.print(
+        f"Verification (ruff): {verification.get('status', 'not run')}.",
+        markup=False,
+    )
+    for failure in outcome["failures"]:
+        console.print(f"  FAILED {failure['path']}: {failure['error']}", markup=False)
+    console.print(f"Receipt: {receipt_path}", markup=False)
+    console.print("Undo with: git checkout -- <files above>", markup=False)
+    raise typer.Exit(0 if outcome["success"] else 1)
+
+
 @app.command("history")
 def history_command(
     path: Annotated[Path, typer.Argument(help="Repository directory")] = Path("."),

@@ -1,6 +1,6 @@
 # CodeProof-AI — 10-Release Roadmap
 
-Current release: **1.20.0 — Suppressions with reasons & expiry** (see v1.20 entry below; tag/release pending). Previous: 1.19.0 clean workspace revamp.
+Current release: **2.0.0 — Reviewed fixes** (see v2.0 entry below; tag/release pending). Previous: 1.20.0 suppressions with reasons & expiry.
 
 ## Guiding principles
 
@@ -231,7 +231,14 @@ Full UX + structure audit (`docs/ui-redesign.md`), then an additive redesign of 
 - **`insights` drafts:** findings without a mechanical fix gain a review-only `suppression_policy` YAML draft (never written to disk); already-suppressed findings get none.
 - Tests in `tests/test_v120_suppressions.py`. Verified: 318 passed (1 skipped: Windows symlink), ruff/mypy clean, CI script gates pass. Version bumped to 1.20.0; tag/release remain maintainer steps.
 
-## Future roadmap (post-1.20)
+### v2.0.0 — Reviewed fixes — **delivered in working tree**
+
+- **Draft allowlist expanded** (insights): aliased imports and single-line multi-name from-imports (parenthesized or not), with the Ruff-reported symbol verified against the bound name before any draft is produced. Drafts carry `updated_line`/`bound_name`/`detail` so application is exact.
+- **`codeproof fix`** — preview by default (writes nothing); `--apply` requires a clean git tree (`--allow-dirty` recorded in the receipt), drift-checks every target line against the preview, writes byte-exact (CRLF regression-tested), applies same-file drafts in descending line order with same-line recomputation, then re-runs Ruff: drafted findings must be gone and no new undefined-name errors may appear, else exit 1.
+- **Fix receipt** (`.codeproof/fix-receipt.json`, schema 1.0): applied diffs, before/after SHA-256, per-file failures, verification outcome, `allow_dirty` flag. Undo is `git checkout` (clean-tree precondition) or the receipt diffs.
+- Tests in `tests/test_v200_fix.py` including the CRLF corruption regression. Verified: 328 passed (1 skipped: Windows symlink), ruff/mypy clean, CI script gates pass. Version bumped to 2.0.0; tag/release remain maintainer steps.
+
+## Future roadmap (post-2.0)
 
 Direction from the 2026-12-12 audit: **stop adding surfaces; deepen the daily loop.**
 The engine and evidence model are mature; adoption mechanics were the gap.
@@ -248,9 +255,9 @@ Delivered: coverage generation (`run:` config), `codeproof sbom` (argued as its 
 
 Delivered: policy suppressions applied post-cache (findings never deleted), expiry surfaced in report metadata/limitations and `next`, insights suppression drafts that never write policy. Remaining follow-ups: detect-secrets baseline config, workspace UI for managing suppressions (deliberately CLI/policy-first).
 
-### v2.0 candidate — Reviewed fixes
+### v2.0 candidate — Reviewed fixes — **delivered as v2.0.0 above**
 
-Explicit `codeproof fix` (never during scan): clean-git-tree precondition, allowlist beyond single-line F401, `.codeproof/fix-receipt.json` with applied diffs, re-run of affected checks, fail-closed on drift. Deliberately late: fix-vs-suppress decision UX now rests on the v1.20 suppressions.
+Delivered: `codeproof fix` (never during scan) with clean-tree precondition, expanded single-line F401 allowlist, receipt with diffs/hashes, Ruff re-verification, fail-closed drift handling. Follow-ups: workspace "apply" affordance behind the same consent machinery, broader allowlist only with the same evidence bar.
 
 ### v2.1 candidate — Scale
 

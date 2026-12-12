@@ -26,6 +26,7 @@ REQUIRED_ASSETS = {
     "codeproof/templates.py",
     "codeproof/evidence.py",
     "codeproof/extensions.py",
+    "codeproof/fix.py",
     "codeproof/i18n.py",
     "codeproof/insights.py",
     "codeproof/monorepo.py",

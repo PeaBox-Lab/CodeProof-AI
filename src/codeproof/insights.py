@@ -24,6 +24,15 @@ _IMPORT_LINE = re.compile(
     r"^(?:import\s+[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
     r"|from\s+[A-Za-z_][\w.]*\s+import\s+[A-Za-z_]\w*)\s*$"
 )
+# Ruff F401 messages name the bound symbol: "`os` imported but unused".
+_UNUSED_NAME = re.compile(r"`([^`]+)` imported but unused")
+_PLAIN_IMPORT = re.compile(
+    r"^import\s+(?P<name>[A-Za-z_][\w.]*)(?:\s+as\s+(?P<alias>[A-Za-z_]\w*))?$"
+)
+_FROM_IMPORT = re.compile(r"^from\s+(?P<mod>[A-Za-z_][\w.]*)\s+import\s+(?P<names>.+)$")
+_IMPORT_ITEM = re.compile(
+    r"^(?P<name>[A-Za-z_][\w.]*)(?:\s+as\s+(?P<alias>[A-Za-z_]\w*))?$"
+)
 
 
 def _short(value: Any, limit: int = 240) -> str:
@@ -147,10 +156,70 @@ def _source_file(root: Path, raw_path: str | None) -> Path | None:
         return None
 
 
+def _import_rewrite(
+    original: str, reported_name: str | None
+) -> tuple[str | None, str, str] | None:
+    """Map one import line to ``(updated_line_or_None, bound_name, detail)``.
+
+    ``updated_line`` None means delete the whole line. Returns None when
+    the line is outside the mechanical allowlist (multi-line imports,
+    trailing comments, comma imports, unparsable items) or when the
+    reported unused name does not match the parsed bound name.
+    """
+    line = original.strip()
+    plain = _PLAIN_IMPORT.match(line)
+    if plain:
+        bound = plain.group("alias") or plain.group("name").split(".")[0]
+        if reported_name and reported_name != bound:
+            return None
+        return None, bound, f"removed unused import `{bound}`"
+    from_match = _FROM_IMPORT.match(line)
+    if not from_match:
+        return None
+    names_text = from_match.group("names").strip()
+    if names_text.startswith("("):
+        if not names_text.endswith(")"):
+            return None  # multi-line parenthesized import: out of scope
+        names_text = names_text[1:-1].strip()
+    elif "(" in names_text or ")" in names_text:
+        return None
+    items: list[tuple[str, str]] = []  # (original item text, bound name)
+    for raw_item in names_text.split(","):
+        item_text = raw_item.strip()
+        if not item_text:
+            continue
+        item = _IMPORT_ITEM.match(item_text)
+        if not item:
+            return None
+        items.append((item_text, item.group("alias") or item.group("name")))
+    if not items:
+        return None
+    if len(items) == 1:
+        if reported_name and reported_name != items[0][1]:
+            return None
+        return None, items[0][1], f"removed unused import `{items[0][1]}`"
+    if not reported_name:
+        return None  # multi-name removal needs the reported symbol
+    remaining = [text for text, bound in items if bound != reported_name]
+    if len(remaining) == len(items):
+        return None
+    if not remaining:
+        return None, reported_name, f"removed unused import `{reported_name}`"
+    rewritten = f"from {from_match.group('mod')} import {', '.join(remaining)}"
+    return rewritten, reported_name, f"removed `{reported_name}` from multi-name import"
+
+
 def _fix_draft(
     root: Path | None, result: CheckResult, finding: Finding | None
 ) -> dict[str, Any] | None:
-    """Generate a diff for one narrow, mechanical pattern; never apply it."""
+    """Generate a diff for one narrow, mechanical pattern; never apply it.
+
+    Allowlist (single physical line only): plain/aliased imports and
+    from-imports, including multi-name from-imports where the symbol
+    Ruff reported as unused is removed. The draft carries the replacement
+    line (or None for deletion) so `codeproof fix` can apply exactly what
+    was previewed, with drift checks against the original line.
+    """
     if root is None or finding is None:
         return None
     if result.name != "ruff" or str(finding.rule or "").upper() != "F401":
@@ -165,9 +234,20 @@ def _fix_draft(
     if finding.line > len(lines):
         return None
     original = lines[finding.line - 1]
-    if not _IMPORT_LINE.match(original.rstrip("\r\n")):
+    name_match = _UNUSED_NAME.search(finding.message or "")
+    rewrite = _import_rewrite(
+        original.rstrip("\r\n"), name_match.group(1) if name_match else None
+    )
+    if rewrite is None:
         return None
-    updated = lines[: finding.line - 1] + lines[finding.line :]
+    updated_line, bound_name, detail = rewrite
+    if updated_line is None:
+        updated = lines[: finding.line - 1] + lines[finding.line :]
+    else:
+        newline = "\n" if original.endswith("\n") else ""
+        updated = (
+            lines[: finding.line - 1] + [updated_line + newline] + lines[finding.line :]
+        )
     relative = target.relative_to(root.resolve()).as_posix()
     diff = "".join(
         difflib.unified_diff(
@@ -185,6 +265,9 @@ def _fix_draft(
         "path": relative,
         "line": finding.line,
         "original": original.rstrip("\r\n"),
+        "updated_line": updated_line,
+        "bound_name": bound_name,
+        "detail": detail,
         "diff": diff,
         "applied": False,
         "warning": "Review and apply manually; CodeProof does not write source files.",
