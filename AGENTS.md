@@ -100,8 +100,7 @@ node --check src/codeproof/web/app.js
 Notes: CI pins ruff 0.17.4 (`requirements/ci.txt`) — format with the
 pinned version or accept drift. `mypy` runs with
 `check_untyped_defs = true` and `disallow_untyped_defs = true` from
-`pyproject.toml` (local == CI), with a staged per-module override for
-`codeproof.cli` until its callbacks are annotated; never disable rules
+`pyproject.toml` (local == CI), no per-module overrides; never disable rules
 or skip tests to force green. Screenshot QA: system Python 3.11
 Playwright (`channel="chrome"`) against a locally served workspace;
 save captures under `docs/ui-revamp-screenshots/`.

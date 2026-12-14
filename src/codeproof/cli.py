@@ -15,6 +15,7 @@ from rich.table import Table
 
 from . import templates as template_mod
 from .advice import actions_for
+from .baseline import Baseline
 from .changes import git_changes, scope_report
 from .config import (
     DEFAULT,
@@ -108,7 +109,7 @@ class WorkspaceFormat(str, Enum):
     sarif = "sarif"
 
 
-def policy(root: Path, config: Path | None = None):
+def policy(root: Path, config: Path | None = None) -> Config:
     if not root.is_dir():
         raise typer.BadParameter(f"Repository directory does not exist: {root}")
     try:
@@ -136,7 +137,9 @@ def load_policy_pack(path: Path) -> tuple[Config, dict[str, Any], Any]:
     return config, pack_provenance(pack, target), pack
 
 
-def cli_baseline(root: Path, cfg: Config, flag: Path | None = None):
+def cli_baseline(
+    root: Path, cfg: Config, flag: Path | None = None
+) -> tuple[Baseline, str] | None:
     """Resolve the effective baseline for a CLI scan, failing fast with exit 2.
 
     An explicit ``--baseline`` may point anywhere (the user typed it); a
@@ -170,7 +173,7 @@ def cli_baseline(root: Path, cfg: Config, flag: Path | None = None):
     return None
 
 
-def print_report(report: ScanReport):
+def print_report(report: ScanReport) -> None:
     table = Table("Check", "Status", "Required", "Time", "Summary")
     for result in report.results:
         table.add_row(
@@ -215,7 +218,7 @@ def print_next_actions(
 
 
 @app.command()
-def tools():
+def tools() -> None:
     """List supported tools, execution behavior, and installation extras."""
     table = Table("Tool", "Purpose", "Behavior", "Install extra")
     for name, (purpose, description, extra) in TOOL_INFO.items():
@@ -229,7 +232,7 @@ def plugins_command(
     json_output: Annotated[
         bool, typer.Option("--json", help="Print machine-readable JSON")
     ] = False,
-):
+) -> None:
     """List installed third-party adapters without loading repository code."""
     errors = registry.discover()
     rows = [info.as_dict() for info in registry.info()]
@@ -271,7 +274,7 @@ def doctor(
     json_output: Annotated[
         bool, typer.Option("--json", help="Print machine-readable JSON")
     ] = False,
-):
+) -> None:
     """Check tool availability and show how to install missing tools."""
     rows = []
     for name, (purpose, _description, extra) in TOOL_INFO.items():
@@ -321,7 +324,7 @@ def init(
         typer.Option(help="Start from a named policy preset instead of defaults"),
     ] = None,
     path_option: Annotated[Path | None, typer.Option("--path", hidden=True)] = None,
-):
+) -> None:
     """Create a commented policy without overwriting an existing one."""
     root = (path_option or path).resolve()
     if not root.is_dir():
@@ -348,7 +351,7 @@ def templates_command(
     json_output: Annotated[
         bool, typer.Option("--json", help="Print machine-readable JSON")
     ] = False,
-):
+) -> None:
     """List reviewable policy templates with their rationale."""
     items: list[dict[str, Any]] = [
         {
@@ -396,7 +399,7 @@ def pack_create(
         Preset | None, typer.Option(help="Package a built-in preset instead")
     ] = None,
     force: bool = typer.Option(False, help="Replace an existing pack file"),
-):
+) -> None:
     """Package an effective policy with a checksum-based provenance record."""
     root = path.resolve()
     if not root.is_dir():
@@ -429,7 +432,7 @@ def pack_inspect(
     json_output: Annotated[
         bool, typer.Option("--json", help="Print the verified pack as JSON")
     ] = False,
-):
+) -> None:
     """Show a verified pack's provenance and effective policy summary."""
     target = path.resolve()
     try:
@@ -457,7 +460,7 @@ def pack_inspect(
 @pack_app.command("verify")
 def pack_verify(
     path: Annotated[Path, typer.Argument(help="Policy pack JSON file")],
-):
+) -> None:
     """Verify a pack's checksum and policy without printing the full policy."""
     target = path.resolve()
     try:
@@ -497,7 +500,7 @@ def bundle_create(
         ),
     ] = None,
     force: bool = typer.Option(False, help="Replace an existing bundle file"),
-):
+) -> None:
     """Bundle a saved report with optional artifacts and a checksum manifest."""
     destination = output.resolve()
     if destination.exists() and not force:
@@ -538,7 +541,7 @@ def bundle_inspect(
     json_output: Annotated[
         bool, typer.Option("--json", help="Print verification metadata as JSON")
     ] = False,
-):
+) -> None:
     """Inspect a verified bundle without extracting embedded artifacts."""
     target = path.resolve()
     try:
@@ -577,7 +580,7 @@ def bundle_inspect(
 @bundle_app.command("verify")
 def bundle_verify(
     path: Annotated[Path, typer.Argument(help="Evidence bundle JSON file")],
-):
+) -> None:
     """Verify a bundle's report and artifact checksums."""
     target = path.resolve()
     try:
@@ -599,7 +602,7 @@ def baseline_create(
         Path, typer.Option("--output", help="Baseline file to create")
     ] = Path(".codeproof-baseline.json"),
     force: bool = typer.Option(False, help="Replace an existing baseline file"),
-):
+) -> None:
     """Snapshot a report's finding identities as a severity-gate baseline."""
     from .baseline import create as create_baseline
     from .baseline import to_json as baseline_to_json
@@ -637,7 +640,7 @@ def baseline_inspect(
     json_output: Annotated[
         bool, typer.Option("--json", help="Print the verified baseline as JSON")
     ] = False,
-):
+) -> None:
     """Show a verified baseline's provenance and entry count."""
     from .baseline import read as read_baseline
     from .baseline import to_json as baseline_to_json
@@ -665,7 +668,7 @@ def baseline_inspect(
 @baseline_app.command("verify")
 def baseline_verify(
     path: Annotated[Path, typer.Argument(help="Baseline JSON file")],
-):
+) -> None:
     """Verify a baseline's checksum without printing its entries."""
     from .baseline import read as read_baseline
 
@@ -702,7 +705,7 @@ def show_policy(
     output: Annotated[
         Path | None, typer.Option(help="Write to a file instead of stdout")
     ] = None,
-):
+) -> None:
     """Show the effective policy, a shareable preset, or a reviewed template diff."""
     root = path.resolve()
     if not root.is_dir():
@@ -777,7 +780,7 @@ def quickstart(
             "--next/--no-next", help="Show a short next-actions summary after the scan"
         ),
     ] = True,
-):
+) -> None:
     """Create a policy, check tooling, and run a first scan in one step."""
     root = path.resolve()
     if not root.is_dir():
@@ -845,7 +848,7 @@ def quickstart(
 def inventory(
     path: Annotated[Path, typer.Argument()] = Path("."),
     path_option: Annotated[Path | None, typer.Option("--path", hidden=True)] = None,
-):
+) -> None:
     """List public top-level symbols; this is an inventory, not coverage analysis."""
     root = (path_option or path).resolve()
     cfg = policy(root)
@@ -863,7 +866,7 @@ def generate_tests(
     path_option: Annotated[Path | None, typer.Option("--path", hidden=True)] = None,
     output: Path = Path("tests/generated"),
     force: bool = False,
-):
+) -> None:
     """Generate reviewable exposure checks. These are not behavioral tests."""
     root = (path_option or path).resolve()
     cfg = policy(root)
@@ -957,7 +960,7 @@ def scan(
             help="Use staged changes for --changed instead of the working tree",
         ),
     ] = False,
-):
+) -> None:
     """Run checks and write reports. Exit 0: policy passes; 1: fails; 2: invalid input."""
     if quiet and json_summary:
         raise typer.BadParameter("--quiet and --json-summary are mutually exclusive")
@@ -1132,7 +1135,7 @@ def projects_command(
     json_output: Annotated[
         bool, typer.Option("--json", help="Print machine-readable project entries")
     ] = False,
-):
+) -> None:
     """Discover monorepo projects or list a workspace manifest. Read-only."""
     root = path.resolve()
     if not root.is_dir():
@@ -1191,7 +1194,7 @@ def aggregate_command(
             help="Reuse cached results for deterministic checks",
         ),
     ] = None,
-):
+) -> None:
     """Scan selected projects and aggregate evidence. Exit 0 pass, 1 fail, 2 invalid."""
     root = path.resolve()
     if not root.is_dir():
@@ -1222,7 +1225,7 @@ def aggregate_command(
 def cache_command(
     path: Annotated[Path, typer.Argument()] = Path("."),
     clear: bool = typer.Option(False, "--clear", help="Remove all cached results"),
-):
+) -> None:
     """Inspect or clear the local result cache."""
     from . import cache as cache_mod
 
@@ -1246,7 +1249,7 @@ def sbom(
             help="SBOM file to write (default: .codeproof/reports/codeproof-sbom.cyclonedx.json)",
         ),
     ] = None,
-):
+) -> None:
     """Generate a CycloneDX SBOM from the repository lockfile via pip-audit.
 
     Uses the same lockfile reading as the dependency audit and never falls
@@ -1300,7 +1303,7 @@ def export(
         Path | None,
         typer.Option(help="Include a baseline comparison in HTML and Markdown exports"),
     ] = None,
-):
+) -> None:
     """Render a saved JSON report as HTML, Markdown, SARIF, or all three."""
     data = read_report(report)
     old = read_report(baseline) if baseline is not None else None
@@ -1317,7 +1320,7 @@ def verify_viewer(
     baseline: Annotated[
         Path | None, typer.Option(help="Baseline JSON report to compare")
     ] = None,
-):
+) -> None:
     """Verify embedded viewer data against saved reports and the comparison engine."""
     try:
         text = viewer.read_text(encoding="utf-8")
@@ -1337,7 +1340,7 @@ def verify_viewer(
     except (ValueError, TypeError, AttributeError) as exc:
         raise typer.BadParameter(f"Invalid embedded data: {exc}") from exc
 
-    def canonical(value):
+    def canonical(value: Any) -> Any:
         return json.loads(json.dumps(value, sort_keys=True, default=str))
 
     problems = []
@@ -1384,7 +1387,7 @@ def compare(
     json_output: Annotated[
         bool, typer.Option("--json", help="Print machine-readable JSON")
     ] = False,
-):
+) -> None:
     """Compare two saved reports without rerunning any checks."""
     result = compare_reports(read_report(baseline), read_report(current))
     added, resolved, moved = result["added"], result["resolved"], result["changed"]
@@ -1482,7 +1485,7 @@ def changed(
     json_output: Annotated[
         bool, typer.Option("--json", help="Print machine-readable JSON")
     ] = False,
-):
+) -> None:
     """Show findings on lines changed since a git revision. Read-only; never gates."""
     root = path.resolve()
     if not root.is_dir():
@@ -1538,7 +1541,7 @@ def next_actions(
     limit: Annotated[
         int, typer.Option(help="Maximum number of actions to show (1-20)")
     ] = 6,
-):
+) -> None:
     """Turn a saved report into a prioritized, evidence-backed to-do list."""
     if not 1 <= limit <= 20:
         raise typer.BadParameter("limit must be between 1 and 20")
@@ -1583,7 +1586,7 @@ def insights_command(
     limit: Annotated[
         int, typer.Option(help="Maximum number of insights to show (1-20)")
     ] = 6,
-):
+) -> None:
     """Explain findings with evidence citations and review-only diff drafts."""
     if not 1 <= limit <= 20:
         raise typer.BadParameter("limit must be between 1 and 20")
@@ -1655,7 +1658,7 @@ def fix_command(
             "--receipt", help="Receipt file (default: .codeproof/fix-receipt.json)"
         ),
     ] = None,
-):
+) -> None:
     """Preview or apply allowlisted mechanical fixes from a saved report.
 
     Preview (default) writes nothing. --apply writes only the allowlisted
@@ -1748,7 +1751,7 @@ def history_command(
         bool,
         typer.Option("--full", help="Include complete saved reports in JSON exports"),
     ] = False,
-):
+) -> None:
     """Export the local scan history without rerunning checks."""
     if format not in {"table", "json", "jsonl", "csv", "markdown"}:
         raise typer.BadParameter(f"Unsupported history format: {format}")
@@ -1874,7 +1877,7 @@ def annotate(
         Path | None, typer.Option(help="Write a GitHub job summary to this file")
     ] = None,
     limit: int = typer.Option(50, min=0, max=500),
-):
+) -> None:
     """Emit GitHub workflow annotations and an optional job summary."""
     data = read_report(report)
     root = Path(data.target)
@@ -1952,7 +1955,7 @@ def findings_command(
     json_output: Annotated[
         bool, typer.Option("--json", help="Print machine-readable JSON")
     ] = False,
-):
+) -> None:
     """Filter a saved report's findings without rerunning any checks. Never gates."""
     if severity and severity.strip().lower() not in SEVERITY_ALIASES:
         raise typer.BadParameter(
@@ -2002,7 +2005,7 @@ def trend_command(
     json_output: Annotated[
         bool, typer.Option("--json", help="Print machine-readable JSON")
     ] = False,
-):
+) -> None:
     """Show the saved workspace-history score trend. Read-only; never gates."""
     root = path.resolve()
     if not root.is_dir():
@@ -2100,7 +2103,7 @@ def watch(
         bool,
         typer.Option("--next/--no-next", help="Show next actions after each scan"),
     ] = True,
-):
+) -> None:
     """Re-run a scan whenever source or test files change. Ctrl+C stops.
 
     Watch mode is for local feedback loops: it exits 0 when you stop it (or
@@ -2128,12 +2131,12 @@ def watch(
     cli_baseline(root, cfg)  # fail fast (exit 2) before entering the loop
     runs: list[int] = []
 
-    def scan_once():
+    def scan_once() -> ScanReport:
         # Core re-resolves a policy baseline each run, so regenerating the
         # baseline file takes effect without restarting watch.
         return execute(root, cfg)
 
-    def on_run(report, count: int) -> None:
+    def on_run(report: ScanReport, count: int) -> None:
         runs.append(count)
         console.print(f"\n--- scan #{count} -------------------------", markup=False)
         print_report(report)
@@ -2178,7 +2181,7 @@ def hook_install(
     preset: Annotated[
         Preset, typer.Option("--preset", help="Preset the hook runs on every commit")
     ] = Preset.fast,
-):
+) -> None:
     """Install the managed pre-commit block (never overwrites an unmanaged hook)."""
     from .hooks import HookConflict, install_hook, snippet
 
@@ -2207,7 +2210,7 @@ def hook_status_command(
     json_output: Annotated[
         bool, typer.Option("--json", help="Print machine-readable JSON")
     ] = False,
-):
+) -> None:
     """Show whether the managed pre-commit hook is installed."""
     from .hooks import hook_status
 
@@ -2231,7 +2234,7 @@ def hook_status_command(
 @hook_app.command("uninstall")
 def hook_uninstall(
     path: Annotated[Path, typer.Argument()] = Path("."),
-):
+) -> None:
     """Remove only the CodeProof-managed block from the pre-commit hook."""
     from .hooks import uninstall_hook
 
@@ -2289,7 +2292,7 @@ def serve(
             help=f"Completed runs kept per repository (1-{MAX_RETENTION}, default: {DEFAULT_RETENTION})",
         ),
     ] = DEFAULT_RETENTION,
-):
+) -> None:
     """Open the local developer workspace with scan history and findings."""
     from .workspace import Workspace, make_server
 
@@ -2346,7 +2349,7 @@ def desktop(
             help=f"Completed runs kept per repository (1-{MAX_RETENTION}, default: {DEFAULT_RETENTION})",
         ),
     ] = DEFAULT_RETENTION,
-):
+) -> None:
     """Open the same workspace in a native desktop window (needs pywebview)."""
     from .desktop import launch as launch_desktop
 
