@@ -163,6 +163,12 @@ python scripts/check_packaging.py
   atomically at start, so a repository switch during policy load cannot
   pair one repo's policy with another's root/history. `serve`/`desktop`
   print a warning when binding beyond loopback.
+- Cache keys are scope-aware since v2.4: syntax/imports/ruff/format/mypy/
+  bandit key on a sources+tool-configs fingerprint (test-only edits keep
+  them cached), other cached checks key on the full workspace fingerprint.
+  Keys changed once — pre-v2.4 entries are orphaned and pruned by the
+  existing 200-entry cap. Workspace `/api/runs` summaries gain a
+  `progress` field (`[{name, status}]`) only while a scan is running.
 - `aggregate --jobs N` bounds total concurrency: above 1, projects scan
   in parallel (checks within a project serial), order and first-error
   semantics match the sequential loop. `aggregate --format sarif` writes a

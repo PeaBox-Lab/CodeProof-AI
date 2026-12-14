@@ -380,6 +380,7 @@ class Workspace:
         self.repo_lock = threading.Lock()
         self.aggregate_lock = threading.Lock()
         self.active: str | None = None
+        self._scan_progress: dict[str, list[dict[str, str]]] = {}
         self.active_aggregate: str | None = None
         self.aggregate_state: dict[str, Any] = self._empty_aggregate()
         self.changing = False
@@ -772,19 +773,24 @@ class Workspace:
                 f"SELECT id,created,status,profile,score,passed,findings,error FROM runs ORDER BY created DESC LIMIT {self.retention}"
             ).fetchall()
         summaries = []
+        with self.lock:
+            progress_snapshot = {
+                run_id: list(entries) for run_id, entries in self._scan_progress.items()
+            }
         for id_, created, status, profile, score, passed, findings, error in rows:
-            summaries.append(
-                {
-                    "id": id_,
-                    "created": created,
-                    "status": status,
-                    "profile": profile,
-                    "score": score,
-                    "policy_passed": bool(passed) if passed is not None else None,
-                    "findings": findings or 0,
-                    "error": error,
-                }
-            )
+            summary = {
+                "id": id_,
+                "created": created,
+                "status": status,
+                "profile": profile,
+                "score": score,
+                "policy_passed": bool(passed) if passed is not None else None,
+                "findings": findings or 0,
+                "error": error,
+            }
+            if status == "running" and id_ in progress_snapshot:
+                summary["progress"] = progress_snapshot[id_]
+            summaries.append(summary)
         return summaries
 
     def set_retention(self, value: object) -> dict[str, Any]:
@@ -956,8 +962,15 @@ class Workspace:
         # always passes its captured snapshot explicitly.
         root = self.root if root is None else root
         db_path = self.db if db_path is None else db_path
+
+        def _progress(name: str, status: str) -> None:
+            with self.lock:
+                self._scan_progress.setdefault(id_, []).append(
+                    {"name": name, "status": status}
+                )
+
         try:
-            report = scan(root, cfg)
+            report = scan(root, cfg, progress=_progress)
             with self._connect_db(db_path) as db:
                 db.execute(
                     "UPDATE runs SET status='complete',report=?,score=?,passed=?,findings=? WHERE id=?",
@@ -977,6 +990,7 @@ class Workspace:
         finally:
             with self.lock:
                 self.active = None
+                self._scan_progress.pop(id_, None)
 
 
 def make_server(

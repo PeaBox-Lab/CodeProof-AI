@@ -318,6 +318,13 @@ async function refresh() {
   try {
     state.runs = await api('/api/runs');
     const running = state.runs.some(run => run.status === 'running');
+    const runningRun = state.runs.find(run => run.status === 'running');
+    const progressEl = $('#activity-progress');
+    if (progressEl) {
+      progressEl.textContent = runningRun?.progress?.length
+        ? runningRun.progress.map(entry => entry.name).join(' · ')
+        : '';
+    }
     $('#activity').hidden = !running;
     $('#new-scan').disabled = running;
     $('#hero-scan').disabled = running;

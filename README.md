@@ -77,7 +77,7 @@ you run it. There are no automatic fixes.
 | Security review | `codeproof scan . --preset security` | Bandit, Semgrep, dependency advisories, secret scan |
 | Generate coverage evidence | `codeproof scan . --checks coverage --preset strict` with `checks.coverage.config: "run:80"` | Runs `coverage run -m pytest`, then ingests the generated `coverage.xml` |
 | Export an SBOM | `codeproof sbom .` | CycloneDX JSON from the lockfile via pip-audit |
-| Repeat scans on a large repo | `codeproof scan . --cache` | Reuses deterministic results; never caches network-backed checks |
+| Repeat scans on a large repo | `codeproof scan . --cache` | Reuses deterministic results (source-only checks survive test-only edits); never caches network-backed checks |
 | Feedback while you edit | `codeproof watch . --preset fast` | Re-runs the scan after debounced file changes until Ctrl+C |
 | Block bad commits | `codeproof hook install` | Managed pre-commit block; refuses to overwrite your own hook |
 | Adopt on a legacy repo | `codeproof baseline create REPORT.json` then `codeproof scan . --baseline .codeproof-baseline.json` | Existing findings stay visible but cannot block the severity gate; new ones still can |
@@ -231,7 +231,7 @@ suppressions:                # accepted findings: visible, but cannot block the 
 ## GitHub Action
 
 ```yaml
-- uses: PeaBox-Lab/CodeProof-AI@v2.3.0
+- uses: PeaBox-Lab/CodeProof-AI@v2.4.0
   with:
     preset: balanced
     # policy-pack: .github/codeproof-policy.json  # optional; excludes preset

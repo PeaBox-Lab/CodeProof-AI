@@ -62,10 +62,31 @@ def _hash_file(path: Path, relative: str) -> str:
     return digest.hexdigest()
 
 
-def workspace_fingerprint(root: Path, cfg: Config) -> str:
-    """Hash all policy-relevant local inputs, independent of file mtimes."""
-    files: set[Path] = set()
-    for rel in [*cfg.source_paths, *cfg.test_paths]:
+ROOT_TOOL_CONFIGS = (
+    "pyproject.toml",
+    "ruff.toml",
+    ".ruff.toml",
+    "mypy.ini",
+    "setup.cfg",
+    "pytest.ini",
+    "tox.ini",
+    ".bandit.yaml",
+    "bandit.yaml",
+)
+
+# Checks whose results depend only on source files (+ tool configs), never
+# on tests or lockfiles. Their cache keys use the sources-scoped
+# fingerprint, so a test-only edit does not invalidate them. (Full
+# per-file result caching remains unsound for imports/mypy/pytest, whose
+# results depend on cross-file semantics, and pointless for syntax,
+# which compiles in-process.)
+SOURCE_SCOPE_CHECKS = frozenset(
+    {"syntax", "imports", "ruff", "format", "mypy", "bandit"}
+)
+
+
+def _collect_tree_files(root: Path, relative_paths, files: set[Path]) -> None:
+    for rel in relative_paths:
         base = root / rel
         if base.is_file():
             files.add(base)
@@ -81,24 +102,15 @@ def workspace_fingerprint(root: Path, cfg: Config) -> str:
                     candidate = Path(directory) / name
                     if not candidate.is_symlink():
                         files.add(candidate)
-    for name in (".codeproof.yml", *LOCKFILES, "coverage.xml"):
-        candidate = root / name
-        if candidate.is_file():
-            files.add(candidate)
+
+
+def _collect_policy_config_files(
+    root: Path, cfg: Config, files: set[Path], *, include_semgrep: bool
+) -> None:
     # Tool configuration influences results even when it lives outside the
     # source paths: conventional root configs (which the tools read by
     # default) and any contained file a check explicitly references.
-    for name in (
-        "pyproject.toml",
-        "ruff.toml",
-        ".ruff.toml",
-        "mypy.ini",
-        "setup.cfg",
-        "pytest.ini",
-        "tox.ini",
-        ".bandit.yaml",
-        "bandit.yaml",
-    ):
+    for name in ROOT_TOOL_CONFIGS:
         candidate = root / name
         if candidate.is_file() and not candidate.is_symlink():
             files.add(candidate)
@@ -106,8 +118,12 @@ def workspace_fingerprint(root: Path, cfg: Config) -> str:
         if not check.enabled or not check.config:
             continue
         if check_name == "semgrep":
+            if not include_semgrep:
+                continue
             local = semgrep_local_config(root, check.config)
             if local is not None and local.is_dir():
+                # Directory walk with the shared exclusions (contained path
+                # was already validated by semgrep_local_config).
                 for directory, folders, names in os.walk(local, followlinks=False):
                     folders[:] = sorted(
                         name
@@ -126,6 +142,8 @@ def workspace_fingerprint(root: Path, cfg: Config) -> str:
             if local is not None:
                 files.add(local)
 
+
+def _digest_files(root: Path, files: set[Path]) -> str:
     def sort_key(item: Path) -> str:
         try:
             return str(item.relative_to(root))
@@ -138,6 +156,33 @@ def workspace_fingerprint(root: Path, cfg: Config) -> str:
         digest.update(relative.encode("utf-8", errors="replace"))
         digest.update(_hash_file(path, relative).encode())
     return digest.hexdigest()
+
+
+def workspace_fingerprint(root: Path, cfg: Config) -> str:
+    """Hash all policy-relevant local inputs, independent of file mtimes."""
+    files: set[Path] = set()
+    _collect_tree_files(root, [*cfg.source_paths, *cfg.test_paths], files)
+    for name in (".codeproof.yml", *LOCKFILES, "coverage.xml"):
+        candidate = root / name
+        if candidate.is_file():
+            files.add(candidate)
+    _collect_policy_config_files(root, cfg, files, include_semgrep=True)
+    return _digest_files(root, files)
+
+
+def scoped_fingerprint(root: Path, cfg: Config, scope: str) -> str:
+    """Hash only the inputs a check scope can depend on.
+
+    ``sources`` covers source trees plus tool configurations (the inputs
+    of SOURCE_SCOPE_CHECKS); any other scope falls back to the full
+    workspace fingerprint.
+    """
+    if scope != "sources":
+        return workspace_fingerprint(root, cfg)
+    files: set[Path] = set()
+    _collect_tree_files(root, cfg.source_paths, files)
+    _collect_policy_config_files(root, cfg, files, include_semgrep=False)
+    return _digest_files(root, files)
 
 
 def result_key(

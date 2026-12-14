@@ -841,6 +841,7 @@ dialog { border-radius: var(--radius-xl); box-shadow: var(--shadow-lg); }
 .profile-tools .ds-pill, #scan-tools .ds-pill { font-size: var(--text-xs); }
 #scan-tools .ds-pill { margin: 0 4px 4px 0; display: inline-block; }
 .ds-stack { display: grid; gap: var(--space-5); align-content: start; min-width: 0; }
+.ds-activity-progress { font-weight: 600; }
 #policy-suppressions { margin-top: var(--space-4); }
 #policy-suppressions h3 { margin-bottom: var(--space-2); }
 .retention-panel { padding: var(--space-5); }

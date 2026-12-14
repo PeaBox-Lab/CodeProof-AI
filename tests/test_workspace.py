@@ -71,7 +71,7 @@ def test_durable_run_and_restart(root):
 def test_single_scan_admission_and_errors(root, monkeypatch):
     started, release = threading.Event(), threading.Event()
 
-    def slow(*args):
+    def slow(*args, **kwargs):
         started.set()
         release.wait(5)
         raise ValueError("scan failed")
@@ -656,7 +656,7 @@ def test_github_repository_switch_is_bounded(root, monkeypatch):
 def test_repository_switch_is_blocked_while_scan_runs(root, monkeypatch):
     started, release = threading.Event(), threading.Event()
 
-    def slow(*args):
+    def slow(*args, **kwargs):
         started.set()
         release.wait(5)
         raise ValueError("stopped")
@@ -927,7 +927,7 @@ def test_aggregate_requires_consent_and_excludes_scan(tmp_path, monkeypatch):
 
     started, release = threading.Event(), threading.Event()
 
-    def slow(*args):
+    def slow(*args, **kwargs):
         started.set()
         release.wait(5)
         raise ValueError("scan failed")

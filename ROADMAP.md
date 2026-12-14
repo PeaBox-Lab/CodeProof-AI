@@ -1,6 +1,6 @@
 # CodeProof-AI — 10-Release Roadmap
 
-Current release: **2.3.0 — Workspace fix-apply** (see v2.3 entry below; tag/release pending). Previous: 2.2.0 hardening, secrets baselines & suppressions visibility.
+Current release: **2.4.0 — Scoped cache fingerprints & live scan progress** (see v2.4 entry below; tag/release pending). Previous: 2.3.0 workspace fix-apply.
 
 ## Guiding principles
 
@@ -260,7 +260,13 @@ Full UX + structure audit (`docs/ui-redesign.md`), then an additive redesign of 
 - **Absolute-path draft fix:** Ruff JSON carries absolute filenames; `_source_file` previously rejected all absolutes, silently disabling fix drafts for real Ruff reports. Absolutes resolving inside the root are now accepted (containment preserved, regression-tested).
 - Draft collection capped at 500 per invocation (`drafts_truncated` surfaced). Screenshot: `15-fix-insights-apply.png`. Verified: 347 passed (1 skipped: Windows symlink), ruff/mypy clean, CI script gates pass. Version bumped to 2.3.0; tag/release remain maintainer steps.
 
-## Future roadmap (post-2.3)
+### v2.4.0 — Scoped cache fingerprints & live scan progress — **delivered in working tree**
+
+- **Scoped cache keys:** source-only checks (syntax, imports, ruff, format, mypy, bandit) key on a sources+tool-configs fingerprint instead of the whole workspace, so test-only edits (the common inner-loop case) keep those results cached while pytest still invalidates correctly. Full per-file result caching remains deferred by design: imports/mypy/pytest results depend on cross-file semantics (transitive imports, whole-program types, fixtures), and syntax compiles in-process where caching buys nothing — scoped fingerprints capture the sound part of the win. Cache temp files were already made process/thread-unique in v2.1.
+- **Live scan progress:** `core.scan(progress=...)` reports each completed check (callback failures can never break a scan); the workspace records progress per run in memory and exposes it on running `/api/runs` summaries, and the activity banner lists completed checks while a scan runs. No schema change.
+- Tests in `tests/test_v240_scale.py` (scope invalidation matrix, test-only-edit cache behavior, progress callback isolation, live workspace progress). Verified: 352 passed (1 skipped: Windows symlink), ruff/mypy clean, CI script gates pass. Version bumped to 2.4.0; tag/release remain maintainer steps.
+
+## Future roadmap (post-2.4)
 
 Direction from the 2026-12-12 audit: **stop adding surfaces; deepen the daily loop.**
 The engine and evidence model are mature; adoption mechanics were the gap.
@@ -283,7 +289,7 @@ Delivered: `codeproof fix` (never during scan) with clean-tree precondition, exp
 
 ### v2.1 candidate — Scale — **delivered as v2.1.0 above (parallel aggregate + aggregate SARIF)**
 
-Per-file cache granularity and streaming HTML deferred with rationale in the v2.1.0 entry: both are gated on measured need from real large repositories, not synthetic fixtures.
+Per-file cache granularity partially delivered in v2.4.0 as scoped fingerprints (the sound subset); full per-file result caching and streaming HTML remain gated on measured need from real large repositories, not synthetic fixtures.
 
 ### Explicitly not on the roadmap
 

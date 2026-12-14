@@ -68,7 +68,14 @@ def run(name, root, cfg, timeout, sources, tests, max_output_bytes):
 
 
 def scan(
-    root, cfg, fail_under=None, jobs=None, cache=None, policy_pack=None, baseline=None
+    root,
+    cfg,
+    fail_under=None,
+    jobs=None,
+    cache=None,
+    policy_pack=None,
+    baseline=None,
+    progress=None,
 ):
     threshold = cfg.fail_under if fail_under is None else fail_under
     workers = cfg.jobs if jobs is None else jobs
@@ -102,14 +109,37 @@ def scan(
         baseline_obj = read_baseline(resolved_baseline)
         baseline_source = resolved_baseline.name
 
-    # Tool versions and the workspace hash are inputs to the cache key, so
-    # compute them once rather than once per check.
+    # Tool versions and workspace fingerprints are inputs to the cache key,
+    # so compute each scope once rather than once per check. Source-scoped
+    # checks (syntax/ruff/...) key on sources+configs only, so test-only
+    # edits keep those caches warm; everything else keys on the full hash.
     tool_versions = {name: _tool_version(name) for name, _ in selected}
-    workspace_hash = None
-    if use_cache:
-        from .cache import workspace_fingerprint
+    fingerprints: dict[str, str] = {}
 
-        workspace_hash = workspace_fingerprint(root, cfg)
+    def fingerprint_for(check_name: str) -> str:
+        from .cache import (
+            SOURCE_SCOPE_CHECKS,
+            scoped_fingerprint,
+            workspace_fingerprint,
+        )
+
+        scope = "sources" if check_name in SOURCE_SCOPE_CHECKS else "full"
+        if scope not in fingerprints:
+            fingerprints[scope] = (
+                scoped_fingerprint(root, cfg, "sources")
+                if scope == "sources"
+                else workspace_fingerprint(root, cfg)
+            )
+        return fingerprints[scope]
+
+    def notify(name: str, status) -> None:
+        if progress is None:
+            return
+        try:
+            progress(name, status.value)
+        except Exception:
+            pass  # progress reporting must never break a scan
+
     cached_names: list[str] = []
 
     def execute(item):
@@ -121,7 +151,7 @@ def scan(
             from .cache import load_result, result_key, save_result
 
             key = result_key(
-                root, cfg, name, check, tool_versions.get(name), workspace_hash
+                root, cfg, name, check, tool_versions.get(name), fingerprint_for(name)
             )
             result = load_result(root, key)
             if result is not None:
@@ -148,6 +178,7 @@ def scan(
                 result.summary = result.summary + f" ({omitted} more omitted)"
         result.weight = check.weight
         result.required = name in cfg.required_tools
+        notify(name, result.status)
         return result
 
     # The runner preserves policy order even when workers finish out of order.
@@ -162,6 +193,7 @@ def scan(
                     summary="Required check is disabled or absent from the policy",
                 )
             )
+            notify(name, Status.skipped)
     included = [
         r
         for r in results
