@@ -163,6 +163,13 @@ python scripts/check_packaging.py
   atomically at start, so a repository switch during policy load cannot
   pair one repo's policy with another's root/history. `serve`/`desktop`
   print a warning when binding beyond loopback.
+- Workspace scans accept `changed_only` (plus bounded `changed_base`
+  revision validation and `changed_staged`): server-side scoping mirrors
+  CLI `--changed` exactly (static checks on changed `.py` files,
+  pytest/imports excluded, scoped policy recorded in the report), and
+  consent is computed **after** scoping. Outside a git repo, an invalid
+  revision, or no changed Python files, scan submission fails with a
+  named message (HTTP 400) instead of starting a run.
 - Cache keys are scope-aware since v2.4: syntax/imports/ruff/format/mypy/
   bandit key on a sources+tool-configs fingerprint (test-only edits keep
   them cached), other cached checks key on the full workspace fingerprint.

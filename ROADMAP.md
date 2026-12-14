@@ -1,6 +1,6 @@
 # CodeProof-AI — 10-Release Roadmap
 
-Current release: **2.4.0 — Scoped cache fingerprints & live scan progress** (see v2.4 entry below; tag/release pending). Previous: 2.3.0 workspace fix-apply.
+Current release: **2.5.0 — Changed-only workspace scans** (see v2.5 entry below; tag/release pending). Previous: 2.4.0 scoped cache fingerprints & live scan progress.
 
 ## Guiding principles
 
@@ -266,7 +266,13 @@ Full UX + structure audit (`docs/ui-redesign.md`), then an additive redesign of 
 - **Live scan progress:** `core.scan(progress=...)` reports each completed check (callback failures can never break a scan); the workspace records progress per run in memory and exposes it on running `/api/runs` summaries, and the activity banner lists completed checks while a scan runs. No schema change.
 - Tests in `tests/test_v240_scale.py` (scope invalidation matrix, test-only-edit cache behavior, progress callback isolation, live workspace progress). Verified: 352 passed (1 skipped: Windows symlink), ruff/mypy clean, CI script gates pass. Version bumped to 2.4.0; tag/release remain maintainer steps.
 
-## Future roadmap (post-2.4)
+### v2.5.0 — Changed-only workspace scans — **delivered in working tree**
+
+- **Scan dialog parity with CLI `--changed`:** "Changed files only" (with optional Staged) in the scan dialog; `POST /api/scan` accepts `changed_only`/`changed_base`/`changed_staged` with bounded revision validation (option-injection shapes rejected server-side).
+- **Scoping before consent:** `_apply_changed_scope` mirrors the CLI exactly (changed `.py` files only, pytest/imports disabled and dropped from required gates, scoped policy recorded in the report), and capabilities are computed after scoping — a scoped run that no longer executes code no longer demands execution consent. Outside a git repo / invalid revision / no changed files fails submission with a named message instead of starting a doomed run.
+- Screenshot `16-scan-changed-only.png`. Tests in `tests/test_v250_changed_workspace.py`. Verified: 358 passed (1 skipped: Windows symlink), ruff/mypy/node/a11y/i18n clean, CI script gates pass. Version bumped to 2.5.0; tag/release remain maintainer steps.
+
+## Future roadmap (post-2.5)
 
 Direction from the 2026-12-12 audit: **stop adding surfaces; deepen the daily loop.**
 The engine and evidence model are mature; adoption mechanics were the gap.

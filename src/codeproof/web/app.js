@@ -1097,6 +1097,12 @@ $('#terminal-run').onclick = guard(async () => {
   }
 });
 
+$('#scan-changed').onchange = event => {
+  const stagedLabel = $('#scan-changed-staged-label');
+  if (stagedLabel) stagedLabel.hidden = !event.target.checked;
+  if (!event.target.checked) $('#scan-changed-staged').checked = false;
+};
+
 $('#scan-form').onsubmit = async event => {
   event.preventDefault();
   $('#submit-scan').disabled = true;
@@ -1111,6 +1117,8 @@ $('#scan-form').onsubmit = async event => {
         jobs: Number($('#jobs').value),
         allow_execution: $('#allow-execution').checked,
         allow_network: $('#allow-network').checked,
+        changed_only: $('#scan-changed').checked,
+        changed_staged: $('#scan-changed-staged').checked,
       }),
     });
     state.selected = result.id;

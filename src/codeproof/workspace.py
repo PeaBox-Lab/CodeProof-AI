@@ -1,5 +1,6 @@
 """A repository-scoped local workspace with bounded, durable scan history."""
 
+import re
 import secrets
 import shutil
 import sqlite3
@@ -119,6 +120,45 @@ class ScanRequest(BaseModel):
     jobs: int = Field(default=1, ge=1, le=8)
     allow_execution: bool = False
     allow_network: bool = False
+    changed_only: bool = False
+    changed_base: str = Field(default="HEAD", max_length=64)
+    changed_staged: bool = False
+
+
+_CHANGED_REVISION = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._\-/^~@{}]*$")
+
+
+def _apply_changed_scope(cfg, root: Path, base: str, staged: bool) -> list[str]:
+    """Scope a scan policy to changed Python files (CLI --changed parity).
+
+    Static checks then run only on those files; pytest/imports are
+    disabled and dropped from required gates for this run. The saved
+    report records the scoped policy, exactly like the CLI. Raises
+    ValueError with a user-facing reason when git cannot answer, the
+    revision is malformed, or no Python files changed.
+    """
+    from .changes import git_changes
+
+    if not base or not _CHANGED_REVISION.fullmatch(base):
+        raise ValueError("Invalid git revision for a changed-only scan")
+    change_set = git_changes(root, base=base, staged=staged)
+    if not change_set.available:
+        raise ValueError(f"Cannot determine changed files: {change_set.error}")
+    py_files = sorted(
+        path
+        for path in change_set.files
+        if path.endswith(".py") and (root / path).is_file()
+    )
+    if not py_files:
+        raise ValueError("No changed Python files to scan")
+    cfg.source_paths = py_files
+    for name in ("pytest", "imports"):
+        if name in cfg.checks:
+            cfg.checks[name].enabled = False
+    cfg.required_tools = [
+        tool for tool in cfg.required_tools if tool not in ("pytest", "imports")
+    ]
+    return py_files
 
 
 class FixRequest(BaseModel):
@@ -921,6 +961,12 @@ class Workspace:
         with self.lock:
             root_snapshot, db_snapshot = self.root, self.db
         cfg = selected_policy(root_snapshot, request)
+        if request.changed_only:
+            # Scope before consent: disabling pytest/imports can remove
+            # the execution requirement entirely for this run.
+            _apply_changed_scope(
+                cfg, root_snapshot, request.changed_base, request.changed_staged
+            )
         _, execution, network = capabilities(cfg, root_snapshot)
         if execution and not request.allow_execution:
             raise ValueError(
