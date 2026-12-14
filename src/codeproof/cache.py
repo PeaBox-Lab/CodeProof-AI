@@ -232,9 +232,9 @@ def save_result(root: Path, key: str, result: CheckResult) -> None:
             try:
                 stale.unlink()
             except OSError:
-                pass
+                pass  # a concurrent prune may have removed it first
     except OSError:
-        pass
+        pass  # cache writes are best-effort; a failed save only loses reuse
 
 
 def clear(root: Path) -> int:
@@ -247,12 +247,12 @@ def clear(root: Path) -> int:
             path.unlink()
             removed += 1
         except OSError:
-            pass
+            pass  # partial clear is acceptable; caller reports actual count
     for path in directory.glob("*.tmp"):
         try:
             path.unlink()
         except OSError:
-            pass
+            pass  # temp files from in-flight saves may vanish concurrently
     return removed
 
 

@@ -26,10 +26,6 @@ from .process import run_bounded
 
 SCHEMA_VERSION = "1.0"
 MAX_FILE_BYTES = 512_000
-_IMPORT_LINE = re.compile(
-    r"^(?:import\s+[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
-    r"|from\s+[A-Za-z_][\w.]*\s+import\s+[A-Za-z_]\w*)\s*$"
-)
 # Ruff F401 messages name the bound symbol: "`os` imported but unused".
 _UNUSED_NAME = re.compile(r"`([^`]+)` imported but unused")
 _PLAIN_IMPORT = re.compile(
