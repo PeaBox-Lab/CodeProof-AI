@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .config import contained_config_file, semgrep_local_config, tool_executable
+from .config import Config, contained_config_file, semgrep_local_config, tool_executable
 from .process import run_bounded
 
 
@@ -104,7 +104,7 @@ def _file_digest(path: Path) -> str | None:
 
 
 def _execution_context(
-    root: Path, cfg, baseline_sha256: str | None = None
+    root: Path, cfg: Config, baseline_sha256: str | None = None
 ) -> dict[str, Any]:
     """Collect bounded, non-sensitive facts that affect how checks ran."""
     data = cfg.model_dump(mode="json")

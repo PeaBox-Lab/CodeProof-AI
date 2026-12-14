@@ -1,17 +1,25 @@
+from collections.abc import Callable
 from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from . import __version__
 from .config import (
     SEVERITY_RANK,
+    CheckConfig,
+    Config,
+    Suppression,
     normalize_severity,
 )
+
+if TYPE_CHECKING:
+    from .baseline import Baseline
 from .extensions import (
     AdapterContext,
     get_runner,
     registry,
 )
-from .models import CheckResult, ScanReport, Status
+from .models import CheckResult, Finding, ScanReport, Status
 from .provenance import (
     _execution_context,
     _git_revision,
@@ -21,7 +29,7 @@ from .provenance import (
 from .reporting import iter_finding_identities
 
 
-def _suppression_matches(suppression, finding) -> bool:
+def _suppression_matches(suppression: Suppression, finding: Finding) -> bool:
     """True when a policy suppression selects this finding.
 
     Rule must match exactly when set; path matches exactly or as a
@@ -38,7 +46,15 @@ def _suppression_matches(suppression, finding) -> bool:
     return True
 
 
-def run(name, root, cfg, timeout, sources, tests, max_output_bytes):
+def run(
+    name: str,
+    root: Path,
+    cfg: str | None,
+    timeout: int,
+    sources: list[str],
+    tests: list[str],
+    max_output_bytes: int,
+) -> CheckResult:
     """Dispatch one check through the published adapter contract."""
     adapter = registry.require(name)
     try:
@@ -68,15 +84,15 @@ def run(name, root, cfg, timeout, sources, tests, max_output_bytes):
 
 
 def scan(
-    root,
-    cfg,
-    fail_under=None,
-    jobs=None,
-    cache=None,
-    policy_pack=None,
-    baseline=None,
-    progress=None,
-):
+    root: Path,
+    cfg: Config,
+    fail_under: float | None = None,
+    jobs: int | None = None,
+    cache: bool | None = None,
+    policy_pack: dict[str, Any] | None = None,
+    baseline: "Baseline | tuple[Baseline, str] | None" = None,
+    progress: Callable[[str, str], None] | None = None,
+) -> ScanReport:
     threshold = cfg.fail_under if fail_under is None else fail_under
     workers = cfg.jobs if jobs is None else jobs
     if not 0 <= threshold <= 100:
@@ -96,7 +112,7 @@ def scan(
         baseline_obj, baseline_source = baseline
     elif baseline is not None:
         baseline_obj = baseline
-    if baseline_obj is None and getattr(cfg, "baseline", None):
+    if baseline_obj is None and cfg.baseline:
         from .baseline import read as read_baseline
 
         raw_baseline = Path(cfg.baseline)
@@ -132,7 +148,7 @@ def scan(
             )
         return fingerprints[scope]
 
-    def notify(name: str, status) -> None:
+    def notify(name: str, status: Status) -> None:
         if progress is None:
             return
         try:
@@ -142,7 +158,7 @@ def scan(
 
     cached_names: list[str] = []
 
-    def execute(item):
+    def execute(item: tuple[str, CheckConfig]) -> CheckResult:
         name, check = item
         key = None
         result = None

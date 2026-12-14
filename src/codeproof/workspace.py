@@ -6,25 +6,30 @@ import shutil
 import sqlite3
 import sys
 import threading
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
 from subprocess import TimeoutExpired
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from http.server import ThreadingHTTPServer
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 from .advice import actions_for
-from .config import PRESETS, CheckConfig, load
+from .config import PRESETS, CheckConfig, Config, load
 from .core import scan
 from .evidence import (
     MAX_ARTIFACTS as MAX_BUNDLE_ARTIFACTS,
 )
 from .evidence import (
     BundleArtifact,
+    EvidenceBundle,
 )
 from .evidence import (
     add_artifact as add_bundle_artifact,
@@ -128,7 +133,7 @@ class ScanRequest(BaseModel):
 _CHANGED_REVISION = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._\-/^~@{}]*$")
 
 
-def _apply_changed_scope(cfg, root: Path, base: str, staged: bool) -> list[str]:
+def _apply_changed_scope(cfg: Config, root: Path, base: str, staged: bool) -> list[str]:
     """Scope a scan policy to changed Python files (CLI --changed parity).
 
     Static checks then run only on those files; pytest/imports are
@@ -172,7 +177,7 @@ class FixRequest(BaseModel):
     bound_name: str | None = Field(default=None, max_length=120)
 
 
-def selected_policy(root: Path, request: ScanRequest):
+def selected_policy(root: Path, request: ScanRequest) -> Config:
     cfg = load(root)
     if request.profile != "policy":
         selected = set(PROFILES[request.profile]["tools"]) | set(cfg.required_tools)
@@ -429,7 +434,7 @@ class Workspace:
         self._prepare_history()
         self._restore_aggregate()
 
-    def _prepare_history(self):
+    def _prepare_history(self) -> None:
         self.directory = self.root / ".codeproof" / "workspace"
         self.directory.mkdir(parents=True, exist_ok=True)
         self.db = self.directory / "history.sqlite3"
@@ -452,7 +457,7 @@ class Workspace:
             "formats": [],
         }
 
-    def _restore_aggregate(self):
+    def _restore_aggregate(self) -> None:
         path = self.root / ".codeproof" / "reports" / "codeproof-workspace-report.json"
         try:
             if path.is_symlink():
@@ -474,7 +479,7 @@ class Workspace:
             }
 
     @contextmanager
-    def repository_change(self):
+    def repository_change(self) -> Iterator[None]:
         with self.lock:
             if self.active or self.active_aggregate or self.changing:
                 raise RuntimeError("Finish the current scan or repository change first")
@@ -496,7 +501,7 @@ class Workspace:
             with self.lock:
                 self.changing = False
 
-    def _apply_root(self, target: Path):
+    def _apply_root(self, target: Path) -> None:
         load(target)  # Validate the new repository policy before switching.
         self.root = target
         self._prepare_history()
@@ -678,7 +683,7 @@ class Workspace:
 
     def _execute_aggregate(
         self, id_: str, base: Path, names: list[str], jobs: int, cache: bool
-    ):
+    ) -> None:
         try:
             report = aggregate_projects(base, names=names, jobs=jobs, cache=cache)
             destination = base / ".codeproof" / "reports"
@@ -733,13 +738,13 @@ class Workspace:
         return raw.decode("utf-8"), *AGGREGATE_FORMATS[fmt]
 
     @contextmanager
-    def connect(self):
+    def connect(self) -> Iterator[sqlite3.Connection]:
         with self._connect_db(self.db) as connection:
             yield connection
 
     @staticmethod
     @contextmanager
-    def _connect_db(db_path):
+    def _connect_db(db_path: Path) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(db_path, timeout=10)
         try:
             with connection:
@@ -747,13 +752,13 @@ class Workspace:
         finally:
             connection.close()
 
-    def _cache_info(self):
+    def _cache_info(self) -> dict[str, Any]:
         from .cache import stats
 
         info = stats(self.root)
         return {**info, "enabled": load(self.root).cache_enabled}
 
-    def metadata(self):
+    def metadata(self) -> dict[str, Any]:
         cfg = load(self.root)
         profiles = {}
         for key, info in PROFILES.items():
@@ -809,7 +814,7 @@ class Workspace:
             ],
         }
 
-    def history(self):
+    def history(self) -> list[dict[str, Any]]:
         with self.connect() as db:
             rows = db.execute(
                 f"SELECT id,created,status,profile,score,passed,findings,error FROM runs ORDER BY created DESC LIMIT {self.retention}"
@@ -851,7 +856,7 @@ class Workspace:
             self.retention = value
         return {"retention": value, "pruned": pruned}
 
-    def report(self, id_: str):
+    def report(self, id_: str) -> ScanReport:
         with self.connect() as db:
             row = db.execute("SELECT report FROM runs WHERE id=?", (id_,)).fetchone()
         if not row or row[0] is None:
@@ -873,7 +878,7 @@ class Workspace:
         return candidate
 
     @staticmethod
-    def _bundle_metadata(bundle, path: Path) -> dict[str, Any]:
+    def _bundle_metadata(bundle: EvidenceBundle, path: Path) -> dict[str, Any]:
         info = bundle_provenance(bundle, path)
         report = ScanReport.model_validate(bundle.report)
         info["report"] = {
@@ -955,7 +960,7 @@ class Workspace:
         with self.repo_lock:
             return bundle_to_json(read_bundle(self._bundle_file(name)))
 
-    def start(self, request: ScanRequest):
+    def start(self, request: ScanRequest) -> str:
         # Snapshot root+db atomically first: a repository switch landing
         # between policy load and thread start must not pair one repo's
         # policy with another repo's root/history (the scan thread runs
@@ -1005,7 +1010,13 @@ class Workspace:
             ).start()
         return id_
 
-    def _execute(self, id_, cfg, root=None, db_path=None):
+    def _execute(
+        self,
+        id_: str,
+        cfg: Config,
+        root: Path | None = None,
+        db_path: Path | None = None,
+    ) -> None:
         # Defaults preserve the historical direct-call contract; start()
         # always passes its captured snapshot explicitly.
         root = self.root if root is None else root
@@ -1042,8 +1053,11 @@ class Workspace:
 
 
 def make_server(
-    workspace: Workspace, host="127.0.0.1", port=8765, allowed_host: str | None = None
-):
+    workspace: Workspace,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    allowed_host: str | None = None,
+) -> "ThreadingHTTPServer":
     """Build the workspace HTTP server (implementation in workspace_server.py)."""
     from .workspace_server import make_server as _make_server
 

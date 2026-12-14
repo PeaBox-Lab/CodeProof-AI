@@ -5,7 +5,7 @@ from pathlib import Path
 from .files import python_files
 
 
-def symbols(root: Path, sources: list[str]):
+def symbols(root: Path, sources: list[str]) -> list[tuple[str, Path, int]]:
     out = []
     for path, _ in python_files(root, sources):
         try:
@@ -20,7 +20,9 @@ def symbols(root: Path, sources: list[str]):
     return out
 
 
-def generate(root: Path, sources: list[str], output: Path, force=False):
+def generate(
+    root: Path, sources: list[str], output: Path, force: bool = False
+) -> list[Path]:
     output.mkdir(parents=True, exist_ok=True)
     groups = defaultdict(list)
     bases = {path.relative_to(root): base for path, base in python_files(root, sources)}

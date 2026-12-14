@@ -7,14 +7,14 @@ occurrence of a repeated finding is which.
 
 import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 from .config import normalize_severity
-from .models import Finding, ScanReport, normalize_execution_context
+from .models import CheckResult, Finding, ScanReport, normalize_execution_context
 
 
-def cell(value):
+def cell(value: Any) -> str:
     """Escape a value for a Markdown table cell."""
     return (
         str(value)
@@ -40,7 +40,9 @@ def finding_identity(tool: str, finding: Finding) -> str:
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
-def iter_finding_identities(results) -> Iterator[tuple[str, str, Finding]]:
+def iter_finding_identities(
+    results: Iterable[CheckResult],
+) -> Iterator[tuple[str, str, Finding]]:
     """Yield ``(identity, tool, finding)`` in report order with occurrence suffixes.
 
     This single ordering is load-bearing: comparison, baselines and gate
@@ -86,7 +88,7 @@ def compare_reports(before: ScanReport, after: ScanReport) -> dict[str, Any]:
     old_context = normalize_execution_context(before.execution_context)
     new_context = normalize_execution_context(after.execution_context)
 
-    def order(entry: dict[str, Any]):
+    def order(entry: dict[str, Any]) -> tuple[str, str, int, str, str]:
         return (
             entry["tool"],
             entry["path"] or "",
@@ -111,7 +113,7 @@ def compare_reports(before: ScanReport, after: ScanReport) -> dict[str, Any]:
         if differences:
             changed.append({**current, "changes": differences})
 
-    def signature(report: ScanReport):
+    def signature(report: ScanReport) -> list[tuple[str, float, bool, float]]:
         return [
             (check.name, check.weight, check.required, report.fail_under)
             for check in report.results

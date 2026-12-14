@@ -39,3 +39,10 @@ select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
 
 [tool.mypy]
 check_untyped_defs = true
+disallow_untyped_defs = true
+
+# Staged typing rollout: cli.py Typer callbacks get return annotations
+# in the next slice; the override is removed when they reach zero.
+[[tool.mypy.overrides]]
+module = "codeproof.cli"
+disallow_untyped_defs = false

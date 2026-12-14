@@ -26,6 +26,7 @@ from typing import Any, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from . import __version__
+from .models import ScanReport
 from .reporting import iter_finding_identities
 
 SCHEMA_VERSION: Final[Literal["1.0"]] = "1.0"
@@ -154,7 +155,7 @@ def baseline_checksum(body: dict[str, Any]) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def create(report) -> Baseline:
+def create(report: ScanReport) -> Baseline:
     """Snapshot every finding identity in a saved report.
 
     Refuses (rather than truncates) when the report holds more findings

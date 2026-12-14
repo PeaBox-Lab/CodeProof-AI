@@ -14,7 +14,7 @@ import secrets
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
 import yaml
@@ -23,6 +23,7 @@ from .advice import actions_for, full_command
 from .changes import git_changes, scope_report
 from .i18n import catalog_payload
 from .insights import insights_for
+from .models import ScanReport
 from .reporting import compare_reports, html, markdown, sarif
 from .workspace import (
     AggregateRequest,
@@ -44,24 +45,31 @@ if TYPE_CHECKING:
 
 
 def make_server(
-    workspace: Workspace, host="127.0.0.1", port=8765, allowed_host: str | None = None
-):
+    workspace: Workspace,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    allowed_host: str | None = None,
+) -> ThreadingHTTPServer:
     assets = Path(__file__).with_name("web")
     allowed = {"localhost", "127.0.0.1", "::1"}
     if allowed_host:
         allowed.add(allowed_host.lower())
 
     class Handler(BaseHTTPRequestHandler):
-        def setup(self):
+        def setup(self) -> None:
             super().setup()
             self.connection.settimeout(15)
 
-        def log_message(self, *args):
+        def log_message(self, *args: Any) -> None:
             pass
 
         def respond(
-            self, data, status=200, content_type="application/json", attachment=None
-        ):
+            self,
+            data: Any,
+            status: int = 200,
+            content_type: str = "application/json",
+            attachment: str | None = None,
+        ) -> None:
             body = (
                 json.dumps(data).encode()
                 if content_type == "application/json"
@@ -85,7 +93,7 @@ def make_server(
             self.end_headers()
             self.wfile.write(body)
 
-        def valid_host(self):
+        def valid_host(self) -> bool:
             try:
                 return (
                     urlsplit("http://" + self.headers.get("Host", "")).hostname
@@ -94,7 +102,7 @@ def make_server(
             except ValueError:
                 return False
 
-        def drain_request_body(self):
+        def drain_request_body(self) -> None:
             """Consume a bounded body before an early rejection closes the socket."""
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -103,7 +111,7 @@ def make_server(
             if length > 0:
                 self.rfile.read(min(length, 65536))
 
-        def _target_report(self, run_id: str | None, missing: str):
+        def _target_report(self, run_id: str | None, missing: str) -> ScanReport:
             """Report for an explicit run id, else the latest completed run."""
             if run_id:
                 return workspace.report(run_id)
@@ -115,7 +123,7 @@ def make_server(
                 raise KeyError(missing)
             return workspace.report(completed["id"])
 
-        def do_GET(self):
+        def do_GET(self) -> None:
             if not self.valid_host():
                 self.respond({"error": "Host is not allowed"}, 403)
                 return
@@ -264,7 +272,7 @@ def make_server(
             except (ValueError, TypeError, OSError, yaml.YAMLError) as exc:
                 self.respond({"error": str(exc)}, 400)
 
-        def do_POST(self):
+        def do_POST(self) -> None:
             if not self.valid_host() or not secrets.compare_digest(
                 self.headers.get("X-CodeProof-Token", ""), workspace.token
             ):

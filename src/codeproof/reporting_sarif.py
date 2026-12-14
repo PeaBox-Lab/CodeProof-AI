@@ -6,7 +6,7 @@ from typing import Any
 from .models import ScanReport
 
 
-def sarif(report: ScanReport):
+def sarif(report: ScanReport) -> dict[str, Any]:
     """Export normalized findings for SARIF 2.1.0 consumers."""
     rules: dict[str, Any] = {}
     results = []

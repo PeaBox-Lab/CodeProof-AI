@@ -1,6 +1,7 @@
 """Shared deterministic traversal; never descend into caches or environments."""
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 EXCLUDED = {
@@ -19,7 +20,7 @@ EXCLUDED = {
 }
 
 
-def python_files(root: Path, sources: list[str]):
+def python_files(root: Path, sources: list[str]) -> Iterator[tuple[Path, Path]]:
     seen = set()
     for source in sources:
         base = root / source

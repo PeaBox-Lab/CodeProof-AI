@@ -21,7 +21,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from . import __version__
-from .config import load, semgrep_uses_network
+from .config import Config, load, semgrep_uses_network
 from .core import grade, scan
 from .extensions import registry
 from .files import EXCLUDED
@@ -97,7 +97,7 @@ class WorkspaceSpec(BaseModel):
     projects: list[ProjectSpec] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def check_projects(self):
+    def check_projects(self) -> WorkspaceSpec:
         if not self.projects:
             raise ValueError("workspace manifest must list at least one project")
         if len(self.projects) > MAX_PROJECTS:
@@ -234,7 +234,7 @@ def _label(root: Path, source: Path | None) -> str:
         return source.name
 
 
-def capabilities(cfg, root: Path) -> tuple[list[str], bool, bool]:
+def capabilities(cfg: Config, root: Path) -> tuple[list[str], bool, bool]:
     """Report enabled checks and the consent a project scan would require.
 
     Consent flags come from the adapter registry (the single source of
@@ -310,7 +310,7 @@ def aggregate(
         raise ValueError("jobs must be between 1 and 8")
     workers = jobs if jobs is not None else 1
 
-    def scan_entry(entry) -> WorkspaceProjectReport:
+    def scan_entry(entry: dict[str, Any]) -> WorkspaceProjectReport:
         project = _safe_path(root, entry["path"], directory=True)
         source = _policy_source(root, project, entry.get("policy"))
         config = load(project, source)

@@ -15,7 +15,7 @@ import sys
 import threading
 from collections import deque
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, BinaryIO
 
 CHUNK = 8192
 
@@ -96,7 +96,7 @@ def kill_tree(proc: subprocess.Popen) -> None:
         pass
 
 
-def _drain(stream, buffer: _TailBuffer) -> None:
+def _drain(stream: BinaryIO, buffer: _TailBuffer) -> None:
     try:
         while True:
             chunk = stream.read(CHUNK)

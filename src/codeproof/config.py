@@ -329,7 +329,7 @@ class Config(BaseModel):
     checks: dict[str, CheckConfig] = Field(default_factory=dict)
 
     @model_validator(mode="after")
-    def valid_policy(self):
+    def valid_policy(self) -> "Config":
         if len(self.plugins) != len(set(self.plugins)):
             raise ValueError("plugins must not contain duplicate names")
         for name in self.plugins:

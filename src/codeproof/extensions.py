@@ -334,7 +334,7 @@ def set_runner(runner: Runner) -> None:
     _runner = runner
 
 
-def _entry_points(group: str):
+def _entry_points(group: str) -> list[metadata.EntryPoint]:
     points = metadata.entry_points()
     select = getattr(points, "select", None)
     if callable(select):

@@ -157,7 +157,7 @@ def markdown(report: ScanReport, baseline: ScanReport | None = None) -> str:
     )
 
 
-def html(report: ScanReport, baseline: ScanReport | None = None):
+def html(report: ScanReport, baseline: ScanReport | None = None) -> str:
     cards = []
     suppressed_marker = '<span class="badge">suppressed</span>'
     for result in report.results:
@@ -294,7 +294,9 @@ def html(report: ScanReport, baseline: ScanReport | None = None):
     return re.sub(r"@@(\w+)@@", lambda match: replacements[match[1]], template)
 
 
-def write(report: ScanReport, out: Path, fmt: str, baseline: ScanReport | None = None):
+def write(
+    report: ScanReport, out: Path, fmt: str, baseline: ScanReport | None = None
+) -> list[Path]:
     if fmt not in {"all", "json", "markdown", "html", "sarif"}:
         raise ValueError(f"Unsupported report format: {fmt}")
     out.mkdir(parents=True, exist_ok=True)

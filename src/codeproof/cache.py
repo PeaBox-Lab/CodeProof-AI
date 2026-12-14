@@ -85,7 +85,9 @@ SOURCE_SCOPE_CHECKS = frozenset(
 )
 
 
-def _collect_tree_files(root: Path, relative_paths, files: set[Path]) -> None:
+def _collect_tree_files(
+    root: Path, relative_paths: list[str], files: set[Path]
+) -> None:
     for rel in relative_paths:
         base = root / rel
         if base.is_file():

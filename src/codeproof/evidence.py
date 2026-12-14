@@ -152,7 +152,7 @@ class EvidenceBundle(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def bounded(self):
+    def bounded(self) -> EvidenceBundle:
         if len(self.artifacts) > MAX_ARTIFACTS:
             raise ValueError(f"a bundle holds at most {MAX_ARTIFACTS} artifacts")
         return self
