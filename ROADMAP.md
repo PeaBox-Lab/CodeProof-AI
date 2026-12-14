@@ -1,6 +1,6 @@
 # CodeProof-AI — 10-Release Roadmap
 
-Current release: **2.5.0 — Changed-only workspace scans** (see v2.5 entry below; tag/release pending). Previous: 2.4.0 scoped cache fingerprints & live scan progress.
+Current release: **2.6.0 — Sort-imports fix drafts** (see v2.6 entry below; tag/release pending). Previous: 2.5.0 changed-only workspace scans.
 
 ## Guiding principles
 
@@ -272,7 +272,14 @@ Full UX + structure audit (`docs/ui-redesign.md`), then an additive redesign of 
 - **Scoping before consent:** `_apply_changed_scope` mirrors the CLI exactly (changed `.py` files only, pytest/imports disabled and dropped from required gates, scoped policy recorded in the report), and capabilities are computed after scoping — a scoped run that no longer executes code no longer demands execution consent. Outside a git repo / invalid revision / no changed files fails submission with a named message instead of starting a doomed run.
 - Screenshot `16-scan-changed-only.png`. Tests in `tests/test_v250_changed_workspace.py`. Verified: 358 passed (1 skipped: Windows symlink), ruff/mypy/node/a11y/i18n clean, CI script gates pass. Version bumped to 2.5.0; tag/release remain maintainer steps.
 
-## Future roadmap (post-2.5)
+### v2.6.0 — Sort-imports fix drafts — **delivered in working tree**
+
+- **I001 drafts via Ruff itself:** generation copies the file to a temp tree (root Ruff config mirrored), runs `ruff check --select I001 --fix` there, and drafts the resulting whole-file diff with an `expected_sha256` drift guard. The repository is untouched during generation; nested per-directory configs are a documented non-mirrored limitation.
+- **Apply/verify generalization:** sort drafts apply as whole-file replacements (CRLF preserved, byte-exact); verification now tracks per-draft rule codes (I001 must be gone, F401 stays bound-name-specific, new F821 still fails). One sort draft per file supersedes that file's unused-import drafts in the same run — re-run `fix` for removals afterwards.
+- **Absolute-path findings now draft correctly** for both kinds (Ruff JSON filenames; containment still enforced).
+- Tests in `tests/test_v260_sort_fix.py`. Verified: 365 passed (1 skipped: Windows symlink), ruff/mypy/node clean, CI script gates pass. Version bumped to 2.6.0; tag/release remain maintainer steps.
+
+## Future roadmap (post-2.6)
 
 Direction from the 2026-12-12 audit: **stop adding surfaces; deepen the daily loop.**
 The engine and evidence model are mature; adoption mechanics were the gap.

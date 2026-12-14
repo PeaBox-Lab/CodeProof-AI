@@ -195,7 +195,11 @@ python scripts/check_packaging.py
   applied+verified, **1** application/verification failure, **2** invalid
   input including a dirty tree without `--allow-dirty`. The draft
   allowlist is single-line unused-import removal (plain, aliased, and
-  multi-name from-imports with the reported symbol verified).
+  multi-name from-imports with the reported symbol verified) plus I001
+  import sorting: the transformation is produced by Ruff itself on a
+  temp copy (root config mirrored; nested configs are a documented
+  limitation), guarded by whole-file SHA-256 drift checks, and
+  supersedes same-file unused-import drafts in the same run.
 - Policy `suppressions` (schema-additive): entries `{tool, rule?, path?,
   reason?, expires?}` (max 200, path repository-relative, expiry ISO date)
   mark matching findings `suppressed: true` post-cache; they stay visible

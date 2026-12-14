@@ -9,14 +9,20 @@ patterns. CodeProof never writes the draft to disk.
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from .advice import _arg, _command
 from .config import SEVERITY_RANK, normalize_severity
 from .models import CheckResult, Finding, ScanReport, Status
+from .process import run_bounded
 
 SCHEMA_VERSION = "1.0"
 MAX_FILE_BYTES = 512_000
@@ -218,21 +224,116 @@ def _import_rewrite(
     return rewritten, reported_name, f"removed `{reported_name}` from multi-name import"
 
 
+def _sort_draft(
+    root: Path, result: CheckResult, finding: Finding
+) -> dict[str, Any] | None:
+    """Draft an import-sort fix produced by Ruff itself on a temp copy.
+
+    The repository file is never touched during generation: the original
+    bytes are copied to a temp tree (mirroring the root Ruff config when
+    present so sorting matches in-repo behavior for the common layout),
+    `ruff check --select I001 --fix` runs there, and the resulting diff
+    plus a whole-file SHA-256 become the draft. Application re-checks
+    the hash, so any drift fails closed. Nested per-directory configs
+    are not mirrored — a documented limitation of the temp-copy approach.
+    """
+    target = _source_file(root, finding.path)
+    if target is None or not shutil.which("ruff"):
+        return None
+    try:
+        original_bytes = target.read_bytes()
+    except OSError:
+        return None
+    relative = target.relative_to(root.resolve()).as_posix()
+    try:
+        with tempfile.TemporaryDirectory(prefix="codeproof-sort-") as tmp:
+            tmp_root = Path(tmp)
+            tmp_file = tmp_root / relative
+            tmp_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file.write_bytes(original_bytes)
+            for name in ("ruff.toml", ".ruff.toml", "pyproject.toml"):
+                config = root.resolve() / name
+                if config.is_file() and not config.is_symlink():
+                    try:
+                        (tmp_root / name).write_bytes(config.read_bytes())
+                    except OSError:
+                        pass
+            try:
+                run_bounded(
+                    ["ruff", "check", "--select", "I001", "--fix", str(tmp_file)],
+                    cwd=tmp_root,
+                    timeout=30,
+                    max_output_bytes=1_000_000,
+                    env={**os.environ, "NO_COLOR": "1"},
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                return None
+            fixed_bytes = tmp_file.read_bytes()
+    except OSError:
+        return None
+    if len(fixed_bytes) > MAX_FILE_BYTES:
+        return None
+    # Ruff may normalize CRLF line endings while fixing; a difference in
+    # endings alone is not a sorting change.
+    if fixed_bytes.replace(b"\r\n", b"\n") == original_bytes.replace(b"\r\n", b"\n"):
+        return None
+    try:
+        original_text = original_bytes.decode("utf-8")
+        fixed_text = fixed_bytes.decode("utf-8")
+    except UnicodeError:
+        return None
+    diff = "".join(
+        difflib.unified_diff(
+            original_text.splitlines(keepends=True),
+            fixed_text.splitlines(keepends=True),
+            fromfile=f"a/{relative}",
+            tofile=f"b/{relative}",
+            n=2,
+        )
+    )
+    if not diff:
+        return None
+    line_no = int(finding.line or 1)
+    original_lines = original_text.splitlines()
+    first_line = (
+        original_lines[line_no - 1] if 1 <= line_no <= len(original_lines) else ""
+    )
+    return {
+        "kind": "sort_imports",
+        "path": relative,
+        "line": line_no,
+        "original": first_line,
+        "updated_line": None,
+        "bound_name": "",
+        "detail": "sorted import block (ruff I001)",
+        "diff": diff,
+        "applied": False,
+        "warning": "Review and apply manually; CodeProof does not write source files.",
+        "expected_sha256": hashlib.sha256(original_bytes).hexdigest(),
+        "replacement_text": fixed_text,
+        "replacement_crlf": b"\r\n" in original_bytes,
+    }
+
+
 def _fix_draft(
     root: Path | None, result: CheckResult, finding: Finding | None
 ) -> dict[str, Any] | None:
     """Generate a diff for one narrow, mechanical pattern; never apply it.
 
-    Allowlist (single physical line only): plain/aliased imports and
-    from-imports, including multi-name from-imports where the symbol
-    Ruff reported as unused is removed. The draft carries the replacement
-    line (or None for deletion) so `codeproof fix` can apply exactly what
-    was previewed, with drift checks against the original line.
+    Allowlist: (a) single physical line unused-import removal for
+    plain/aliased/multi-name from-imports where the symbol Ruff reported
+    is removed (draft carries the replacement line or None for deletion);
+    (b) I001 import sorting via Ruff itself on a temp copy (whole-file
+    draft guarded by SHA-256). `codeproof fix` applies exactly what was
+    previewed, with drift checks against the original line/file.
     """
     if root is None or finding is None:
         return None
-    if result.name != "ruff" or str(finding.rule or "").upper() != "F401":
+    rule = str(finding.rule or "").upper()
+    if result.name != "ruff" or rule not in {"F401", "I001"}:
         return None
+    if rule == "I001":
+        return _sort_draft(root, result, finding)
     target = _source_file(root, finding.path)
     if target is None or not finding.line or finding.line < 1:
         return None

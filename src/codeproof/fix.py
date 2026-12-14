@@ -54,6 +54,23 @@ def collect_drafts(report: ScanReport, root: Path) -> list[dict[str, Any]]:
                 continue
             seen.add(key)
             drafts.append(draft)
+    # One sort draft per file (it replaces the whole file), and it
+    # supersedes same-file unused-import drafts: applying both would
+    # conflict (the sort is computed from the original content), so the
+    # user re-runs fix after sorting for any remaining removals.
+    sort_paths = {draft["path"] for draft in drafts if draft["kind"] == "sort_imports"}
+    if sort_paths:
+        kept = []
+        seen_sort: set[str] = set()
+        for draft in drafts:
+            if draft["kind"] == "sort_imports":
+                if draft["path"] in seen_sort:
+                    continue
+                seen_sort.add(draft["path"])
+            elif draft["path"] in sort_paths:
+                continue
+            kept.append(draft)
+        drafts = kept
     return drafts
 
 
@@ -98,8 +115,12 @@ def _verify(
         }
     files = sorted({entry["path"] for entry in applied})
     bound_by_file: dict[str, set[str]] = {}
+    codes_by_file: dict[str, set[str]] = {}
     for entry in applied:
         bound_by_file.setdefault(entry["path"], set()).add(entry["bound_name"])
+        codes_by_file.setdefault(entry["path"], set()).update(
+            entry.get("rule_codes") or []
+        )
     cmd = ["ruff", "check", *files, "--output-format", "json"]
     try:
         cp = run_bounded(
@@ -143,6 +164,8 @@ def _verify(
                 still_present.append(record)
             elif code == "F821" and name in bound_names:
                 new_errors.append(record)
+            elif code in codes_by_file.get(normalized, set()) and code != "F401":
+                still_present.append(record)
     status = "failed" if (still_present or new_errors) else "passed"
     return {
         "tool": "ruff",
@@ -184,6 +207,43 @@ def apply_drafts(
             before_text = before_bytes.decode("utf-8")
         except (OSError, UnicodeError) as exc:
             failures.append({"path": path_text, "error": f"cannot read file: {exc}"})
+            continue
+        if draft.get("kind") == "sort_imports":
+            # Whole-file replacement guarded by the generation-time hash:
+            # any drift at all fails closed for this file.
+            if _sha(before_bytes) != draft.get("expected_sha256"):
+                failures.append(
+                    {
+                        "path": path_text,
+                        "error": "drift: file changed since preview; skipping",
+                    }
+                )
+                continue
+            replacement = draft["replacement_text"]
+            if draft.get("replacement_crlf"):
+                replacement = replacement.replace("\r\n", "\n").replace("\n", "\r\n")
+            after_bytes = replacement.encode("utf-8")
+            try:
+                target.write_bytes(after_bytes)
+            except OSError as exc:
+                failures.append(
+                    {"path": path_text, "error": f"cannot write file: {exc}"}
+                )
+                continue
+            applied_lines.add((path_text, int(draft["line"])))
+            applied.append(
+                {
+                    "path": path_text,
+                    "kind": draft["kind"],
+                    "detail": draft.get("detail", ""),
+                    "line": draft["line"],
+                    "bound_name": "",
+                    "rule_codes": ["I001"],
+                    "sha256_before": _sha(before_bytes),
+                    "sha256_after": _sha(after_bytes),
+                    "diff": draft["diff"],
+                }
+            )
             continue
         lines = before_text.splitlines(keepends=True)
         index = int(draft["line"]) - 1
@@ -244,6 +304,7 @@ def apply_drafts(
                 "detail": draft.get("detail", ""),
                 "line": draft["line"],
                 "bound_name": draft.get("bound_name", ""),
+                "rule_codes": ["F401"],
                 "sha256_before": _sha(before_bytes),
                 "sha256_after": _sha(after_text.encode("utf-8")),
                 "diff": draft["diff"],

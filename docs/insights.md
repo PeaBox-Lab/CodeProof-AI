@@ -76,6 +76,14 @@ A `fix_draft` is generated only when **all** of these hold:
   Ruff reported as unused is the one removed. The draft carries the bound
   name, the replacement line (`updated_line`, `null` to delete the line)
   and a human-readable `detail`.
+- or the rule is `I001` (import sorting): the draft is produced by Ruff
+  itself (`ruff check --select I001 --fix`) on a temporary copy of the
+  file — the repository is never touched during generation — with the
+  root Ruff config mirrored into the temp tree when present. The draft
+  is whole-file (`expected_sha256` + `replacement_text`); nested
+  per-directory configs are not mirrored, a documented limitation. One
+  sort draft per file supersedes that file's unused-import drafts in the
+  same fix run (re-run `fix` afterwards for removals).
 
 Everything else gets steps and citations but `fix_draft: null` (or a
 suppression-policy draft, see below). That covers multi-line imports,

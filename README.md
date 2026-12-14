@@ -231,7 +231,7 @@ suppressions:                # accepted findings: visible, but cannot block the 
 ## GitHub Action
 
 ```yaml
-- uses: PeaBox-Lab/CodeProof-AI@v2.5.0
+- uses: PeaBox-Lab/CodeProof-AI@v2.6.0
   with:
     preset: balanced
     # policy-pack: .github/codeproof-policy.json  # optional; excludes preset
