@@ -757,7 +757,9 @@ class Workspace:
         cfg = load(self.root)
         profiles = {}
         for key, info in PROFILES.items():
-            selected = selected_policy(self.root, ScanRequest(profile=key))
+            selected = selected_policy(
+                self.root, ScanRequest.model_validate({"profile": key})
+            )
             enabled, execution, network = capabilities(selected, self.root)
             profiles[key] = {
                 **info,

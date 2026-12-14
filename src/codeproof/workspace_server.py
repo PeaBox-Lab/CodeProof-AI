@@ -189,23 +189,23 @@ def make_server(
                     changes = git_changes(
                         workspace.root, base=base, staged=flags["staged"]
                     )
-                    result = scope_report(
+                    scoped = scope_report(
                         target, changes, whole_files=flags["whole_files"]
                     )
-                    self.respond(result.model_dump(mode="json"))
+                    self.respond(scoped.model_dump(mode="json"))
                 elif path == "/api/compare":
                     query = parse_qs(urlsplit(self.path).query)
                     baseline = query.get("baseline", [""])[0]
                     current = query.get("current", [""])[0]
                     if not baseline or not current or baseline == current:
                         raise ValueError("Choose two different completed runs")
-                    result = compare_reports(
+                    comparison = compare_reports(
                         workspace.report(baseline), workspace.report(current)
                     )
                     self.respond(
                         {
                             key: value
-                            for key, value in result.items()
+                            for key, value in comparison.items()
                             if key not in ("before", "after")
                         }
                     )
@@ -301,59 +301,68 @@ def make_server(
                     raise ValueError("Request must contain 1–65536 bytes")
                 body = self.rfile.read(length)
                 if self.path == "/api/command":
-                    result = run_advice_command(
+                    command_result = run_advice_command(
                         workspace, CommandRequest.model_validate_json(body)
                     )
-                    self.respond(result)
+                    self.respond(command_result)
                 elif self.path == "/api/repository/local":
-                    request = LocalRepositoryRequest.model_validate_json(body)
-                    self.respond(workspace.use_local_path(request.path))
+                    local_request = LocalRepositoryRequest.model_validate_json(body)
+                    self.respond(workspace.use_local_path(local_request.path))
                 elif self.path == "/api/repository/github":
-                    request = GitHubRepositoryRequest.model_validate_json(body)
-                    self.respond(workspace.clone_from_github(request.url))
+                    github_request = GitHubRepositoryRequest.model_validate_json(body)
+                    self.respond(workspace.clone_from_github(github_request.url))
                 elif self.path == "/api/repository/browse":
-                    request = BrowseRequest.model_validate_json(body)
-                    self.respond(workspace.browse_repository(request.path))
+                    browse_request = BrowseRequest.model_validate_json(body)
+                    self.respond(workspace.browse_repository(browse_request.path))
                 elif self.path == "/api/repository/preview":
-                    request = RepositoryPreviewRequest.model_validate_json(body)
-                    self.respond(workspace.preview_repository(request))
+                    preview_request = RepositoryPreviewRequest.model_validate_json(body)
+                    self.respond(workspace.preview_repository(preview_request))
                 elif self.path == "/api/retention":
-                    request = RetentionRequest.model_validate_json(body)
-                    self.respond(workspace.set_retention(request.retention))
+                    retention_request = RetentionRequest.model_validate_json(body)
+                    self.respond(workspace.set_retention(retention_request.retention))
                 elif self.path == "/api/aggregate":
-                    request = AggregateRequest.model_validate_json(body)
-                    self.respond(workspace.start_aggregate(request), 202)
+                    aggregate_request = AggregateRequest.model_validate_json(body)
+                    self.respond(workspace.start_aggregate(aggregate_request), 202)
                 elif self.path == "/api/bundles":
-                    request = BundleCreateRequest.model_validate_json(body)
-                    self.respond(workspace.create_bundle(request))
+                    bundle_create_request = BundleCreateRequest.model_validate_json(
+                        body
+                    )
+                    self.respond(workspace.create_bundle(bundle_create_request))
                 elif self.path == "/api/bundles/verify":
-                    request = BundleRequest.model_validate_json(body)
-                    self.respond(workspace.verify_bundle(request))
+                    bundle_request = BundleRequest.model_validate_json(body)
+                    self.respond(workspace.verify_bundle(bundle_request))
                 elif self.path == "/api/fix":
-                    request = FixRequest.model_validate_json(body)
-                    selector = (request.path, request.line, request.bound_name)
+                    fix_request = FixRequest.model_validate_json(body)
+                    selector = (
+                        fix_request.path,
+                        fix_request.line,
+                        fix_request.bound_name,
+                    )
                     if any(part is not None for part in selector) and not all(
                         part is not None for part in selector
                     ):
                         raise ValueError(
                             "path, line and bound_name must be given together"
                         )
+                    sel_path, sel_line, sel_bound = selector
                     only_selector = (
-                        (str(selector[0]), int(selector[1]), str(selector[2]))
-                        if selector[0] is not None
+                        (str(sel_path), int(sel_line), str(sel_bound))
+                        if sel_path is not None
+                        and sel_line is not None
+                        and sel_bound is not None
                         else None
                     )
                     self.respond(
                         workspace.apply_fix(
-                            request.run,
-                            consent=request.consent,
-                            allow_dirty=request.allow_dirty,
+                            fix_request.run,
+                            consent=fix_request.consent,
+                            allow_dirty=fix_request.allow_dirty,
                             only=only_selector,
                         )
                     )
                 else:
-                    request = ScanRequest.model_validate_json(body)
-                    self.respond({"id": workspace.start(request)}, 202)
+                    scan_request = ScanRequest.model_validate_json(body)
+                    self.respond({"id": workspace.start(scan_request)}, 202)
             except RuntimeError as exc:
                 self.respond({"error": str(exc)}, 409)
             except KeyError:
