@@ -1,6 +1,6 @@
 # CodeProof-AI — 10-Release Roadmap
 
-Current release: **2.2.0 — Hardening, secrets baselines & suppressions visibility** (see v2.2 entry below; tag/release pending). Previous: 2.1.0 scale.
+Current release: **2.3.0 — Workspace fix-apply** (see v2.3 entry below; tag/release pending). Previous: 2.2.0 hardening, secrets baselines & suppressions visibility.
 
 ## Guiding principles
 
@@ -253,7 +253,14 @@ Full UX + structure audit (`docs/ui-redesign.md`), then an additive redesign of 
 - **Policy page suppressions visibility:** configured entries with reasons/expiry (expired badged from policy dates or latest-report metadata) plus applied/expired summary from the selected report — read-only, mirroring the CLI/policy-first model.
 - Tests in `tests/test_v220_hardening.py`. Verified: 342 passed (1 skipped: Windows symlink), ruff/mypy clean, CI script gates pass, policy-suppressions screenshot captured. Version bumped to 2.2.0; tag/release remain maintainer steps.
 
-## Future roadmap (post-2.2)
+### v2.3.0 — Workspace fix-apply — **delivered in working tree**
+
+- **Insights apply affordance:** mechanical unused-import drafts in the workspace gain an "Apply this fix" zone behind an explicit consent checkbox; the button is disabled until consent, and applies **only the clicked draft** (path/line/bound-name selector), never the whole report.
+- **`POST /api/fix`** runs the identical engine as `codeproof fix --apply` — clean-tree precondition (the API never passes `--allow-dirty`), per-file drift checks, receipt, Ruff verification — under the repository-change lock (serialized against scans, aggregates, switches and local commands), token/Origin-gated like every other mutation. Response is bounded (100 applied/failure entries).
+- **Absolute-path draft fix:** Ruff JSON carries absolute filenames; `_source_file` previously rejected all absolutes, silently disabling fix drafts for real Ruff reports. Absolutes resolving inside the root are now accepted (containment preserved, regression-tested).
+- Draft collection capped at 500 per invocation (`drafts_truncated` surfaced). Screenshot: `15-fix-insights-apply.png`. Verified: 347 passed (1 skipped: Windows symlink), ruff/mypy clean, CI script gates pass. Version bumped to 2.3.0; tag/release remain maintainer steps.
+
+## Future roadmap (post-2.3)
 
 Direction from the 2026-12-12 audit: **stop adding surfaces; deepen the daily loop.**
 The engine and evidence model are mature; adoption mechanics were the gap.
@@ -272,7 +279,7 @@ Delivered: policy suppressions applied post-cache (findings never deleted), expi
 
 ### v2.0 candidate — Reviewed fixes — **delivered as v2.0.0 above**
 
-Delivered: `codeproof fix` (never during scan) with clean-tree precondition, expanded single-line F401 allowlist, receipt with diffs/hashes, Ruff re-verification, fail-closed drift handling. Follow-ups: workspace "apply" affordance behind the same consent machinery, broader allowlist only with the same evidence bar.
+Delivered: `codeproof fix` (never during scan) with clean-tree precondition, expanded single-line F401 allowlist, receipt with diffs/hashes, Ruff re-verification, fail-closed drift handling. Follow-up delivered in v2.3.0: workspace apply affordance behind the same consent machinery, single-draft targeted. Broader allowlist only with the same evidence bar.
 
 ### v2.1 candidate — Scale — **delivered as v2.1.0 above (parallel aggregate + aggregate SARIF)**
 

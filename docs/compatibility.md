@@ -170,7 +170,9 @@ python scripts/check_packaging.py
   workspace aggregate download offers the same formats. Score/gate math
   is unchanged.
 - `codeproof fix` is the only writing command and is never invoked by
-  scans: preview by default (writes nothing, exit **0**); `--apply`
+  scans. The workspace exposes the same engine at `POST /api/fix`
+  (token/Origin-gated, repository-change serialized, explicit consent,
+  single-draft selector, never `--allow-dirty`): preview by default (writes nothing, exit **0**); `--apply`
   requires a clean git tree (or `--allow-dirty`, recorded in the receipt),
   re-checks each target line against the preview (drift fails closed per
   file), writes byte-exact (CRLF preserved), re-runs Ruff on touched

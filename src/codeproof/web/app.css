@@ -782,6 +782,12 @@ dialog::backdrop { background: rgba(8, 22, 36, 0.62); backdrop-filter: blur(3px)
   font-size: 12px; white-space: pre-wrap;
 }
 .insight-copy { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fix-apply {
+  margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.fix-apply .consent { margin-top: 0; flex: 1 1 260px; }
+.fix-apply [data-fix-status] { flex-basis: 100%; }
 
 .shortcut-list { padding-left: 22px; margin-top: 16px; }
 .shortcut-list li { margin: 9px 0; font-size: 13px; }

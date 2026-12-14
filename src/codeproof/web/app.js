@@ -515,7 +515,11 @@ function renderInsights() {
       ? `<details><summary><strong>${tr('insights.draft', 'Reviewable diff draft')}</strong> · ${escapeHTML(item.fix_draft.path)}:${item.fix_draft.line}</summary><pre class="insight-diff" tabindex="0" aria-label="${tr('aria.diffDraft', 'Reviewable diff draft')}">${escapeHTML(item.fix_draft.diff)}</pre><div class="insight-copy"><button class="secondary small" data-insight-copy="${index}">${tr('insights.copyDiff', 'Copy diff')}</button><span class="muted">${tr('insights.applyWarning', 'CodeProof does not apply changes.')}</span></div></details>`
       : `<p class="muted">${tr('insights.noDraft', 'No automatic draft for this finding. Follow the steps and review the evidence.')}</p>`;
     const severityClass = ['error', 'high', 'critical'].includes(item.severity) ? 'ds-pill--fail' : item.severity === 'warning' || item.severity === 'medium' ? 'ds-pill--warn' : 'ds-pill--info';
-    return `<article class="insight-card"><div class="next-card-head"><span class="next-rank" aria-hidden="true">${index + 1}</span><strong>${escapeHTML(item.title)}</strong><span class="badge ds-pill ${severityClass} ${escapeHTML(item.severity)}">${escapeHTML(item.severity)}</span></div><p><strong>${tr('insights.steps', 'Suggested steps')}:</strong></p>${steps}<p><strong>${tr('insights.citations', 'Evidence cited')}:</strong></p>${citations}${draft}</article>`;
+    const fixable = item.fix_draft?.kind === 'remove_unused_import';
+    const applyZone = fixable
+      ? `<div class="fix-apply" data-fix-zone="${index}" hidden><label class="consent"><input type="checkbox" data-fix-consent="${index}"><span>${tr('fix.confirm', 'I understand this writes files in this repository and records a fix receipt.')}</span></label><button type="button" class="primary small" data-fix-run="${index}" disabled>${tr('fix.applyNow', 'Apply fix')}</button><span class="muted" data-fix-status="${index}" role="status" aria-live="polite"></span></div><button type="button" class="secondary small" data-fix-apply="${index}">${tr('fix.apply', 'Apply this fix')}</button>`
+      : '';
+    return `<article class="insight-card"><div class="next-card-head"><span class="next-rank" aria-hidden="true">${index + 1}</span><strong>${escapeHTML(item.title)}</strong><span class="badge ds-pill ${severityClass} ${escapeHTML(item.severity)}">${escapeHTML(item.severity)}</span></div><p><strong>${tr('insights.steps', 'Suggested steps')}:</strong></p>${steps}<p><strong>${tr('insights.citations', 'Evidence cited')}:</strong></p>${citations}${draft}${applyZone}</article>`;
   }).join('');
   document.querySelectorAll('[data-insight-copy]').forEach(button => button.onclick = guard(async () => {
     const index = Number(button.dataset.insightCopy);
@@ -526,6 +530,34 @@ function renderInsights() {
     }
     await navigator.clipboard.writeText(diff);
     button.textContent = t('copied', 'Copied ✓');
+  }));
+  document.querySelectorAll('[data-fix-apply]').forEach(button => button.onclick = () => {
+    const zone = document.querySelector(`[data-fix-zone="${button.dataset.fixApply}"]`);
+    if (zone) {
+      zone.hidden = false;
+      button.hidden = true;
+    }
+  });
+  document.querySelectorAll('[data-fix-consent]').forEach(box => box.onchange = () => {
+    const runButton = document.querySelector(`[data-fix-run="${box.dataset.fixConsent}"]`);
+    if (runButton) runButton.disabled = !box.checked;
+  });
+  document.querySelectorAll('[data-fix-run]').forEach(button => button.onclick = guard(async () => {
+    const status = document.querySelector(`[data-fix-status="${button.dataset.fixRun}"]`);
+    const draft = state.insights?.insights?.[Number(button.dataset.fixRun)]?.fix_draft;
+    button.disabled = true;
+    const result = await api('/api/fix', {
+      method: 'POST', headers: repoHeaders(),
+      body: JSON.stringify({
+        run: state.selected, consent: true, allow_dirty: false,
+        path: draft?.path || null, line: draft?.line || null, bound_name: draft?.bound_name || null,
+      }),
+    });
+    if (status) {
+      status.textContent = result.success
+        ? t('fix.done', 'Fix applied and verified. Rescan to refresh findings.')
+        : t('fix.failed', 'Fix could not be verified; see .codeproof/fix-receipt.json.');
+    }
   }));
 }
 

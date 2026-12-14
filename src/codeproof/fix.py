@@ -29,15 +29,23 @@ from .models import ScanReport
 from .process import run_bounded
 
 RECEIPT_SCHEMA = "1.0"
+MAX_FIX_DRAFTS = 500
 _BACKTICK_NAME = re.compile(r"`([^`]+)`")
 
 
 def collect_drafts(report: ScanReport, root: Path) -> list[dict[str, Any]]:
-    """Collect applicable fix drafts from a saved report, deduplicated."""
+    """Collect applicable fix drafts from a saved report, deduplicated.
+
+    Capped at MAX_FIX_DRAFTS so a pathological report cannot turn one
+    invocation into unbounded file writes; the cap is surfaced by
+    `run_fix` as ``drafts_truncated``.
+    """
     drafts: list[dict[str, Any]] = []
     seen: set[tuple[str, int, str]] = set()
     for result in report.results:
         for finding in result.findings:
+            if len(drafts) >= MAX_FIX_DRAFTS:
+                return drafts
             draft = _fix_draft(root, result, finding)
             if draft is None:
                 continue
@@ -263,13 +271,28 @@ def run_fix(
     allow_dirty: bool = False,
     timeout: int = 300,
     max_output_bytes: int = 2_000_000,
+    only: tuple[str, int, str] | None = None,
 ) -> dict[str, Any]:
-    """Preview drafts, or apply them under the clean-tree precondition."""
+    """Preview drafts, or apply them under the clean-tree precondition.
+
+    ``only`` restricts collection to one draft identified by
+    ``(path, line, bound_name)`` — the workspace applies one insight's
+    fix at a time and must not silently apply every draft in the run.
+    """
     drafts = collect_drafts(report, root)
+    if only is not None:
+        drafts = [
+            draft
+            for draft in drafts
+            if (draft["path"], int(draft["line"]), draft.get("bound_name") or "")
+            == only
+        ]
+    truncated = len(drafts) >= MAX_FIX_DRAFTS
     if not apply:
         return {
             "mode": "preview",
             "drafts": drafts,
+            "drafts_truncated": truncated,
             "applied": [],
             "failures": [],
             "verification": None,
@@ -298,7 +321,13 @@ def run_fix(
         "success": outcome["success"],
         "signature": "none; receipt is a local record, not proof of authorship",
     }
-    return {"mode": "apply", "drafts": drafts, **outcome, "receipt": receipt}
+    return {
+        "mode": "apply",
+        "drafts": drafts,
+        "drafts_truncated": truncated,
+        **outcome,
+        "receipt": receipt,
+    }
 
 
 def write_receipt(

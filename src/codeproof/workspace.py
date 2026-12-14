@@ -47,6 +47,7 @@ from .evidence import (
     to_json as bundle_to_json,
 )
 from .extensions import registry
+from .fix import run_fix, write_receipt
 from .models import ScanReport, WorkspaceReport
 from .monorepo import (
     MAX_PROJECTS,
@@ -118,6 +119,17 @@ class ScanRequest(BaseModel):
     jobs: int = Field(default=1, ge=1, le=8)
     allow_execution: bool = False
     allow_network: bool = False
+
+
+class FixRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    run: str = Field(min_length=1, max_length=64)
+    consent: bool = False
+    allow_dirty: bool = False
+    # Optional single-draft selector (all three or none).
+    path: str | None = Field(default=None, max_length=500)
+    line: int | None = Field(default=None, ge=1)
+    bound_name: str | None = Field(default=None, max_length=120)
 
 
 def selected_policy(root: Path, request: ScanRequest):
@@ -498,6 +510,61 @@ class Workspace:
         if not request.url:
             raise ValueError("GitHub URL is required")
         return preview_github_url(request.url, clone_root)
+
+    def apply_fix(
+        self,
+        run_id: str,
+        *,
+        consent: bool,
+        allow_dirty: bool = False,
+        only: tuple[str, int, str] | None = None,
+    ) -> dict[str, Any]:
+        """Apply allowlisted fix drafts from a saved run (consent-gated).
+
+        Runs the identical engine as `codeproof fix --apply` — clean-tree
+        precondition, per-file drift checks, receipt, Ruff verification —
+        serialized through the repository-change lock so no scan,
+        aggregate, switch or local command can interleave with writes.
+        Synchronous by design: applications are small file edits plus one
+        bounded Ruff re-check.
+        """
+        if not consent:
+            raise ValueError(
+                "Applying fixes requires explicit consent. Tick the consent "
+                "checkbox to continue."
+            )
+        with self.repository_change():
+            report = self.report(run_id)
+            cfg = load(self.root)
+            outcome = run_fix(
+                report,
+                self.root,
+                apply=True,
+                allow_dirty=allow_dirty,
+                timeout=cfg.timeout_seconds,
+                max_output_bytes=cfg.max_output_bytes,
+                only=only,
+            )
+            if only is not None and not outcome["drafts"]:
+                raise ValueError("selected fix draft was not found in this run")
+            receipt_path = write_receipt(self.root, outcome["receipt"])
+            verification = outcome["verification"] or {}
+            return {
+                "success": outcome["success"],
+                "applied": [
+                    {
+                        "path": entry["path"],
+                        "kind": entry["kind"],
+                        "detail": entry["detail"],
+                        "line": entry["line"],
+                    }
+                    for entry in outcome["applied"][:100]
+                ],
+                "applied_truncated": len(outcome["applied"]) > 100,
+                "failures": outcome["failures"][:100],
+                "verification_status": verification.get("status"),
+                "receipt": receipt_path.name,
+            }
 
     def project_overview(self) -> dict[str, Any]:
         """Describe projects for the GUI without executing repository code."""

@@ -133,17 +133,26 @@ def _steps(result: CheckResult, finding: Finding | None) -> list[str]:
 
 
 def _source_file(root: Path, raw_path: str | None) -> Path | None:
-    """Resolve a report path inside root without following symlinks or escaping."""
+    """Resolve a report path inside root without following symlinks or escaping.
+
+    Ruff's JSON output carries absolute filenames, so absolute paths are
+    accepted when they resolve inside the root; relative paths keep the
+    stricter no-symlink rule. Anything resolving outside is rejected.
+    """
     if not raw_path:
         return None
     candidate = Path(raw_path)
-    if candidate.is_absolute():
-        return None
     base = root.resolve()
-    original = base / candidate
-    if original.is_symlink():
+    try:
+        if candidate.is_absolute():
+            target = candidate.resolve()
+        else:
+            original = base / candidate
+            if original.is_symlink():
+                return None
+            target = original.resolve()
+    except (OSError, RuntimeError, ValueError):
         return None
-    target = original.resolve()
     if target != base and base not in target.parents:
         return None
     if not target.is_file():

@@ -30,6 +30,7 @@ from .workspace import (
     BundleCreateRequest,
     BundleRequest,
     CommandRequest,
+    FixRequest,
     GitHubRepositoryRequest,
     LocalRepositoryRequest,
     RepositoryPreviewRequest,
@@ -289,6 +290,7 @@ def make_server(
                 "/api/aggregate",
                 "/api/bundles",
                 "/api/bundles/verify",
+                "/api/fix",
             ):
                 self.drain_request_body()
                 self.respond({"error": "Not found"}, 404)
@@ -327,6 +329,28 @@ def make_server(
                 elif self.path == "/api/bundles/verify":
                     request = BundleRequest.model_validate_json(body)
                     self.respond(workspace.verify_bundle(request))
+                elif self.path == "/api/fix":
+                    request = FixRequest.model_validate_json(body)
+                    selector = (request.path, request.line, request.bound_name)
+                    if any(part is not None for part in selector) and not all(
+                        part is not None for part in selector
+                    ):
+                        raise ValueError(
+                            "path, line and bound_name must be given together"
+                        )
+                    only_selector = (
+                        (str(selector[0]), int(selector[1]), str(selector[2]))
+                        if selector[0] is not None
+                        else None
+                    )
+                    self.respond(
+                        workspace.apply_fix(
+                            request.run,
+                            consent=request.consent,
+                            allow_dirty=request.allow_dirty,
+                            only=only_selector,
+                        )
+                    )
                 else:
                     request = ScanRequest.model_validate_json(body)
                     self.respond({"id": workspace.start(request)}, 202)

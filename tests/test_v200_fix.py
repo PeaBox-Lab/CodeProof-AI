@@ -84,6 +84,23 @@ def test_drafts_for_new_patterns(tmp_path):
     draft = _draft_for(tmp_path, "import sys\n", _finding("`os` imported but unused"))
     assert draft is None
 
+    # Ruff JSON carries absolute filenames: accepted when inside the root,
+    # rejected when the absolute path escapes it.
+    inside = _draft_for(
+        tmp_path,
+        "import sys\n",
+        _finding("`sys` imported but unused", path=str(tmp_path / "src" / "a.py")),
+    )
+    assert inside is not None and inside["kind"] == "remove_unused_import"
+    outside = _draft_for(
+        tmp_path,
+        "import sys\n",
+        _finding(
+            "`sys` imported but unused", path=str(tmp_path.parent / "elsewhere.py")
+        ),
+    )
+    assert outside is None
+
 
 def _report(root, findings):
     report = ScanReport(
