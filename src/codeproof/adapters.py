@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -751,6 +752,99 @@ def syntax(root: Path, sources: list[str]) -> CheckResult:
     )
 
 
+# One interpreter per module made `imports` dominate scan time: every module
+# paid interpreter startup plus a fresh import of the same dependencies.
+# Modules now import in batches inside one interpreter. Outcomes travel
+# through a JSONL side file, not stdout, so noisy modules cannot destroy the
+# protocol and a hard interpreter crash still leaves flushed results
+# readable. A batch is only a fast pre-filter: every failure or crash suspect
+# is re-verified alone in a pristine interpreter, so a batch neighbour can
+# neither cause nor hide a module's failure.
+IMPORT_BATCH = 64
+IMPORT_DRIVER = """\
+import json, sys, traceback
+results_path, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, base)
+handle = open(results_path, "a", encoding="utf-8", errors="replace")
+def emit(payload):
+    handle.write(json.dumps(payload) + "\\n")
+    handle.flush()
+for index in range(3, len(sys.argv)):
+    try:
+        __import__(sys.argv[index])
+    except BaseException:
+        emit({"index": index - 3, "ok": False, "detail": traceback.format_exc()[-800:]})
+    else:
+        emit({"index": index - 3, "ok": True})
+"""
+
+
+def _import_batch(
+    root: Path,
+    base: Path,
+    modules: list[str],
+    timeout: float,
+    max_output_bytes: int,
+) -> tuple[list[tuple[bool, str]], str | None]:
+    """Import ``modules`` in one interpreter.
+
+    Returns ``(outcomes, crashed)``: ``outcomes`` holds ``(ok, detail)`` for
+    every module that flushed a result, and ``crashed`` names the first
+    module whose import killed the interpreter (later modules were never
+    attempted).
+    """
+    handle, raw = tempfile.mkstemp(prefix="codeproof-imports-", suffix=".jsonl")
+    os.close(handle)
+    results_path = Path(raw)
+    try:
+        run_bounded(
+            [
+                sys.executable,
+                "-c",
+                IMPORT_DRIVER,
+                str(results_path),
+                str(base),
+                *modules,
+            ],
+            cwd=root,
+            timeout=timeout,
+            max_output_bytes=min(max_output_bytes, 8192),
+        )
+        try:
+            lines = results_path.read_text(
+                encoding="utf-8", errors="replace"
+            ).splitlines()
+        except OSError:
+            lines = []
+    finally:
+        try:
+            results_path.unlink()
+        except OSError:
+            pass
+    outcomes: list[tuple[bool, str]] = [(False, "") for _ in modules]
+    for line in lines[: len(modules)]:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        index = entry.get("index")
+        if not isinstance(index, int) or not 0 <= index < len(modules):
+            continue
+        outcomes[index] = (
+            entry.get("ok") is True,
+            str(entry.get("detail") or "")[-800:],
+        )
+    crashed = next(
+        (
+            modules[index]
+            for index, outcome in enumerate(outcomes)
+            if outcome == (False, "")
+        ),
+        None,
+    )
+    return outcomes, crashed
+
+
 def imports(
     root: Path,
     sources: list[str],
@@ -760,52 +854,103 @@ def imports(
     started = time.perf_counter()
     findings: list[Finding] = []
     count = 0
+    grouped: dict[Path, list[tuple[Path, str]]] = {}
     for path, base in python_files(root, sources):
         if path.name == "__init__.py":
             continue
-        remaining = timeout - (time.perf_counter() - started)
-        if remaining <= 0:
-            return CheckResult(
-                name="imports",
-                status=Status.error,
-                summary=f"timed out after {timeout}s",
-                findings=findings,
-            )
         module = ".".join(path.relative_to(base).with_suffix("").parts)
+        grouped.setdefault(base, []).append((path, module))
         count += 1
-        try:
-            cp = run_bounded(
-                [
-                    sys.executable,
-                    "-c",
-                    f"import sys;sys.path.insert(0,{str(base)!r});__import__({module!r})",
-                ],
-                cwd=root,
-                timeout=remaining,
-                max_output_bytes=min(max_output_bytes, 8192),
+
+    def remaining() -> float:
+        return timeout - (time.perf_counter() - started)
+
+    def timed_out() -> CheckResult:
+        return CheckResult(
+            name="imports",
+            status=Status.error,
+            duration_seconds=round(time.perf_counter() - started, 3),
+            findings=findings,
+            summary=f"timed out after {timeout}s",
+        )
+
+    def record(path: Path, module: str, ok: bool, detail: str, crashed: bool) -> None:
+        if ok:
+            return
+        if crashed:
+            message = f"importing {module} crashed the interpreter"
+        else:
+            message = detail or "failed"
+        findings.append(
+            Finding(
+                level="error",
+                message=message[-800:],
+                path=str(path.relative_to(root)),
+                rule="import",
             )
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            return CheckResult(
-                name="imports",
-                status=Status.error,
-                duration_seconds=round(time.perf_counter() - started, 3),
-                findings=findings,
-                summary=f"timed out after {timeout}s"
-                if isinstance(exc, subprocess.TimeoutExpired)
-                else str(exc),
-            )
-        if cp.returncode:
-            findings.append(
-                Finding(
-                    level="error",
-                    message=(
-                        (cp.stdout or "") + ("\n" + cp.stderr if cp.stderr else "")
-                    )[-800:]
-                    or "failed",
-                    path=str(path.relative_to(root)),
-                    rule="import",
+        )
+
+    for base, entries in grouped.items():
+        pending = entries
+        while pending:
+            if remaining() <= 0:
+                return timed_out()
+            batch, pending = pending[:IMPORT_BATCH], pending[IMPORT_BATCH:]
+            try:
+                outcomes, crashed = _import_batch(
+                    root,
+                    base,
+                    [module for _, module in batch],
+                    remaining(),
+                    max_output_bytes,
                 )
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                if isinstance(exc, subprocess.TimeoutExpired):
+                    return timed_out()
+                return CheckResult(
+                    name="imports",
+                    status=Status.error,
+                    duration_seconds=round(time.perf_counter() - started, 3),
+                    findings=findings,
+                    summary=str(exc),
+                )
+            crash_index = (
+                next(
+                    index
+                    for index, (path, module) in enumerate(batch)
+                    if module == crashed
+                )
+                if crashed is not None
+                else None
             )
+            last_attempted = crash_index if crash_index is not None else len(batch) - 1
+            suspects = [
+                (path, module)
+                for index, (path, module) in enumerate(batch)
+                if index <= last_attempted and outcomes[index][0] is False
+            ]
+            if crash_index is not None:
+                # Modules after the crash were never attempted: queue them.
+                pending = batch[crash_index + 1 :] + pending
+            for path, module in suspects:
+                if remaining() <= 0:
+                    return timed_out()
+                try:
+                    verified, verified_crash = _import_batch(
+                        root, base, [module], remaining(), max_output_bytes
+                    )
+                except (subprocess.TimeoutExpired, OSError) as exc:
+                    if isinstance(exc, subprocess.TimeoutExpired):
+                        return timed_out()
+                    return CheckResult(
+                        name="imports",
+                        status=Status.error,
+                        duration_seconds=round(time.perf_counter() - started, 3),
+                        findings=findings,
+                        summary=str(exc),
+                    )
+                ok, detail = verified[0]
+                record(path, module, ok, detail, verified_crash is not None)
     return CheckResult(
         name="imports",
         status=Status.failed

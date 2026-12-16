@@ -302,7 +302,7 @@ Delivered: `codeproof fix` (never during scan) with clean-tree precondition, exp
 
 ### v2.1 candidate — Scale — **delivered as v2.1.0 above (parallel aggregate + aggregate SARIF)**
 
-Per-file cache granularity partially delivered in v2.4.0 as scoped fingerprints (the sound subset); full per-file result caching and streaming HTML remain gated on measured need from real large repositories, not synthetic fixtures.
+Per-file cache granularity partially delivered in v2.4.0 as scoped fingerprints (the sound subset); full per-file result caching and streaming HTML remain gated on measured need from real large repositories, not synthetic fixtures. A 2026-12-16 profile of this repository (31 modules, 51s cold scan) showed the dominant cost was the imports check spawning one interpreter per module (27s): batching imports in one interpreter, with every failure re-verified alone in a pristine interpreter, cut that check to 1.8s (15×) with identical results. The profile is why per-file result caching stays deferred: repeated dependency imports, not per-file rechecking, were the cost.
 
 ### Explicitly not on the roadmap
 

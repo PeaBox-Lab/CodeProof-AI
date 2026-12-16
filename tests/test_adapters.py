@@ -37,6 +37,45 @@ def test_import_timeout_is_a_result(monkeypatch, tmp_path):
     assert imports(tmp_path, ["."], 1).status == "error"
 
 
+def test_imports_batches_and_reports_only_broken_modules(tmp_path):
+    (tmp_path / "good.py").write_text("value = 1\n")
+    (tmp_path / "worse.py").write_text("raise RuntimeError('boom')\n")
+    result = imports(tmp_path, ["."], 60)
+    assert result.status == "failed"
+    assert result.evidence["modules_checked"] == 2
+    assert [finding.path for finding in result.findings] == ["worse.py"]
+    assert "boom" in result.findings[0].message
+    assert result.findings[0].rule == "import"
+
+
+def test_imports_survives_interpreter_crash_and_checks_the_rest(tmp_path):
+    (tmp_path / "a_ok.py").write_text("value = 1\n")
+    (tmp_path / "b_crash.py").write_text("import os\nos._exit(3)\n")
+    (tmp_path / "c_broken.py").write_text("raise ImportError('after crash')\n")
+    result = imports(tmp_path, ["."], 60)
+    assert result.status == "failed"
+    assert result.evidence["modules_checked"] == 3
+    by_path = {finding.path: finding.message for finding in result.findings}
+    assert set(by_path) == {"b_crash.py", "c_broken.py"}
+    assert "crashed the interpreter" in by_path["b_crash.py"]
+    assert "after crash" in by_path["c_broken.py"]
+
+
+def test_imports_reverifies_a_failure_caused_by_a_batch_neighbour(tmp_path):
+    # First module poisons the shared interpreter state; the second only
+    # fails because of it. Re-verification alone must clear the second.
+    (tmp_path / "a_poison.py").write_text(
+        "import builtins\nbuiltins.__dict__['poisoned'] = True\n"
+    )
+    (tmp_path / "b_victim.py").write_text(
+        "if getattr(__builtins__, 'poisoned', False):\n"
+        "    raise RuntimeError('contaminated')\n"
+    )
+    result = imports(tmp_path, ["."], 60)
+    assert result.status == "passed"
+    assert result.findings == []
+
+
 def test_subprocess_timeout_and_launch_failure(monkeypatch, tmp_path):
     monkeypatch.setattr("shutil.which", lambda name: "/bin/tool")
     for error in (subprocess.TimeoutExpired("ruff", 1), OSError("cannot start")):
