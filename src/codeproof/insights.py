@@ -245,6 +245,10 @@ SAFE_RUFF_FIX_RULES = frozenset(
 )
 
 
+def _line_ending(line: str) -> str:
+    return line[len(line.rstrip("\r\n")) :]
+
+
 def _preserve_line_endings(original: str, fixed: str) -> str:
     """Re-attach the original file's per-line endings to Ruff's output.
 
@@ -252,33 +256,52 @@ def _preserve_line_endings(original: str, fixed: str) -> str:
     verbatim would rewrite untouched lines of a mixed-ending file. Equal
     lines keep their original bytes; changed lines reuse the ending of the
     line they replace, and inserted lines use the file's dominant ending.
+    Uniform-ending files (the common case) take a linear path; only mixed
+    endings pay for a line alignment, and it uses difflib's autojunk so a
+    large repetitive file cannot make the matcher quadratic.
     """
     original_lines = original.splitlines(keepends=True)
     fixed_lines = fixed.splitlines(keepends=True)
+    distinct = {_line_ending(line) for line in original_lines} - {""}
+    if len(distinct) <= 1:
+        ending = next(iter(distinct), "")
+        if not ending:
+            return fixed
+        return "".join(
+            line.rstrip("\r\n") + ending if _line_ending(line) else line
+            for line in fixed_lines
+        )
     crlf = original.count("\r\n")
     lf = original.count("\n") - crlf
-    dominant = "\r\n" if crlf > lf else ("\n" if lf else "")
+    dominant = "\r\n" if crlf >= lf else "\n"
     matcher = difflib.SequenceMatcher(
         None,
         [line.rstrip("\r\n") for line in original_lines],
         [line.rstrip("\r\n") for line in fixed_lines],
-        autojunk=False,
     )
     result: list[str] = []
+    last = len(fixed_lines) - 1
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
-            result.extend(original_lines[i1:i2])
+            for i, j in zip(range(i1, i2), range(j1, j2), strict=True):
+                content = original_lines[i].rstrip("\r\n")
+                ending = _line_ending(original_lines[i])
+                if not ending and j < last:
+                    # The original last line lost its newline; it is no
+                    # longer last after the fix, so keep the fixed one.
+                    ending = _line_ending(fixed_lines[j]) or dominant
+                result.append(content + ending)
             continue
         for offset, j in enumerate(range(j1, j2)):
             line = fixed_lines[j]
             content = line.rstrip("\r\n")
-            if not line.endswith(("\r", "\n")):
+            own = _line_ending(line)
+            if not own:
                 ending = ""
             elif i1 + offset < i2:
-                previous = original_lines[i1 + offset]
-                ending = previous[len(previous.rstrip("\r\n")) :]
+                ending = _line_ending(original_lines[i1 + offset]) or own
             else:
-                ending = dominant
+                ending = dominant or own
             result.append(content + ending)
     return "".join(result)
 

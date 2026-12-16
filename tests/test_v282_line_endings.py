@@ -10,7 +10,7 @@ import shutil
 import pytest
 
 from codeproof.fix import apply_drafts, collect_drafts
-from codeproof.insights import _fix_draft
+from codeproof.insights import _fix_draft, _preserve_line_endings
 from codeproof.models import CheckResult, Finding, ScanReport, Status
 
 needs_ruff = pytest.mark.skipif(shutil.which("ruff") is None, reason="no ruff")
@@ -102,3 +102,14 @@ def test_pure_crlf_file_stays_crlf(tmp_path):
     outcome = apply_drafts(tmp_path, drafts)
     assert outcome["success"] is True, outcome
     assert target.read_bytes() == b'x = "hello"\r\nprint(x)\r\n'
+
+
+def test_helper_keeps_newline_when_original_last_line_gains_one():
+    # The original single line had no newline; after the fix it is no
+    # longer last, so the newline from Ruff's output must be kept.
+    assert _preserve_line_endings("a", "a\nb\n") == "a\nb\n"
+
+
+def test_helper_uses_dominant_ending_when_original_last_line_had_none():
+    assert _preserve_line_endings("a\r\nb", "a\nc\n") == "a\r\nc\r\n"
+    assert _preserve_line_endings("a\nb", "a\nc\n") == "a\nc\n"
