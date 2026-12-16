@@ -84,6 +84,11 @@ A `fix_draft` is generated only when **all** of these hold:
   per-directory configs are not mirrored, a documented limitation. One
   sort draft per file supersedes that file's unused-import drafts in the
   same fix run (re-run `fix` afterwards for removals).
+- or the rule is one of `F541`, `W605`, `E713`, `E714`: same temp-copy
+  mechanism, restricted to fixes Ruff itself classifies as safe (a plain
+  `--fix` applies them; `--unsafe-fixes` is never passed, so unsafe-only
+  rules such as `RET504`/`SIM105` never draft). One whole-file draft per
+  file supersedes that file's other drafts in the same fix run.
 
 Everything else gets steps and citations but `fix_draft: null` (or a
 suppression-policy draft, see below). That covers multi-line imports,

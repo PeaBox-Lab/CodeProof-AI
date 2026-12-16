@@ -30,6 +30,10 @@ from .process import run_bounded
 
 RECEIPT_SCHEMA = "1.0"
 MAX_FIX_DRAFTS = 500
+# Draft kinds that replace a whole file (computed from the original bytes):
+# at most one per file per run, and they supersede every other same-file
+# draft because applying a second would conflict with the previewed content.
+WHOLE_FILE_KINDS = frozenset({"sort_imports", "ruff_safe_fix"})
 _BACKTICK_NAME = re.compile(r"`([^`]+)`")
 
 
@@ -54,20 +58,22 @@ def collect_drafts(report: ScanReport, root: Path) -> list[dict[str, Any]]:
                 continue
             seen.add(key)
             drafts.append(draft)
-    # One sort draft per file (it replaces the whole file), and it
-    # supersedes same-file unused-import drafts: applying both would
-    # conflict (the sort is computed from the original content), so the
-    # user re-runs fix after sorting for any remaining removals.
-    sort_paths = {draft["path"] for draft in drafts if draft["kind"] == "sort_imports"}
-    if sort_paths:
+    # One whole-file draft per file (it replaces the file), and it
+    # supersedes same-file line drafts: applying both would conflict
+    # (the whole-file text is computed from the original content), so the
+    # user re-runs fix afterwards for any remaining changes.
+    whole_paths = {
+        draft["path"] for draft in drafts if draft["kind"] in WHOLE_FILE_KINDS
+    }
+    if whole_paths:
         kept = []
-        seen_sort: set[str] = set()
+        seen_whole: set[str] = set()
         for draft in drafts:
-            if draft["kind"] == "sort_imports":
-                if draft["path"] in seen_sort:
+            if draft["kind"] in WHOLE_FILE_KINDS:
+                if draft["path"] in seen_whole:
                     continue
-                seen_sort.add(draft["path"])
-            elif draft["path"] in sort_paths:
+                seen_whole.add(draft["path"])
+            elif draft["path"] in whole_paths:
                 continue
             kept.append(draft)
         drafts = kept
@@ -208,7 +214,7 @@ def apply_drafts(
         except (OSError, UnicodeError) as exc:
             failures.append({"path": path_text, "error": f"cannot read file: {exc}"})
             continue
-        if draft.get("kind") == "sort_imports":
+        if draft.get("kind") in WHOLE_FILE_KINDS:
             # Whole-file replacement guarded by the generation-time hash:
             # any drift at all fails closed for this file.
             if _sha(before_bytes) != draft.get("expected_sha256"):
@@ -238,7 +244,14 @@ def apply_drafts(
                     "detail": draft.get("detail", ""),
                     "line": draft["line"],
                     "bound_name": "",
-                    "rule_codes": ["I001"],
+                    "rule_codes": [
+                        code
+                        for code in [
+                            draft.get("rule")
+                            or ("I001" if draft["kind"] == "sort_imports" else "")
+                        ]
+                        if code
+                    ],
                     "sha256_before": _sha(before_bytes),
                     "sha256_after": _sha(after_bytes),
                     "diff": draft["diff"],
@@ -304,7 +317,7 @@ def apply_drafts(
                 "detail": draft.get("detail", ""),
                 "line": draft["line"],
                 "bound_name": draft.get("bound_name", ""),
-                "rule_codes": ["F401"],
+                "rule_codes": [draft.get("rule") or "F401"],
                 "sha256_before": _sha(before_bytes),
                 "sha256_after": _sha(after_text.encode("utf-8")),
                 "diff": draft["diff"],

@@ -1,6 +1,6 @@
 # CodeProof-AI — 10-Release Roadmap
 
-Current release: **2.6.0 — Sort-imports fix drafts** (see v2.6 entry below; tag/release pending). Previous: 2.5.0 changed-only workspace scans.
+Current release: **2.7.0 — Ruff safe-fix drafts** (see v2.7 entry below; tag/release pending). Previous: 2.6.0 sort-imports fix drafts.
 
 ## Guiding principles
 
@@ -279,7 +279,14 @@ Full UX + structure audit (`docs/ui-redesign.md`), then an additive redesign of 
 - **Absolute-path findings now draft correctly** for both kinds (Ruff JSON filenames; containment still enforced).
 - Tests in `tests/test_v260_sort_fix.py`. Verified: 365 passed (1 skipped: Windows symlink), ruff/mypy/node clean, CI script gates pass. Version bumped to 2.6.0; tag/release remain maintainer steps.
 
-## Future roadmap (post-2.6)
+### v2.7.0 — Ruff safe-fix drafts — **delivered in working tree**
+
+- **Allowlist generalized to Ruff-classified safe fixes:** F541 (f-string without placeholders), W605 (invalid escape sequence), E713/E714 (`not in`/`is not` tests) now draft through the same temp-copy mechanism as I001 — `ruff check --select <rule> --fix` on a copy, whole-file SHA-256 drift guard, repo untouched during generation. We never pass `--unsafe-fixes`: RET504/SIM105 were probed and excluded because their fixes are unsafe-only, as is any rule without a safe Ruff fix.
+- **Application generalized:** whole-file kinds (`sort_imports`, `ruff_safe_fix`) supersede every other same-file draft (one per file per run); receipts carry per-draft `rule_codes` from the draft's `rule`, and verification requires the drafted rule gone (plus the existing bound-name F401/F821 guard). Drafts now carry an explicit `rule` field (F401 drafts included).
+- **Workspace parity:** the insights apply affordance accepts `ruff_safe_fix` drafts alongside the existing kinds, through the same single-draft, consent-gated `POST /api/fix` path.
+- Tests in `tests/test_v270_safe_fixes.py` (all four rules generate/apply/verify, unsafe-only exclusion, stale-content no-draft, drift, CRLF, supersession, CLI preview/apply, insights exposure). Version bumped to 2.7.0; tag/release remain maintainer steps.
+
+## Future roadmap (post-2.7)
 
 Direction from the 2026-12-12 audit: **stop adding surfaces; deepen the daily loop.**
 The engine and evidence model are mature; adoption mechanics were the gap.

@@ -220,18 +220,25 @@ def _import_rewrite(
     return rewritten, reported_name, f"removed `{reported_name}` from multi-name import"
 
 
-def _sort_draft(
-    root: Path, result: CheckResult, finding: Finding
+# Rules whose Ruff fix is classified *safe* by Ruff itself: applied by a
+# plain `ruff check --fix` on a temp copy, never with `--unsafe-fixes`.
+# RET504/SIM105 look similar but are unsafe-only and stay excluded.
+SAFE_RUFF_FIX_RULES = frozenset({"F541", "W605", "E713", "E714"})
+
+
+def _ruff_fix_draft(
+    root: Path, result: CheckResult, finding: Finding, rule: str
 ) -> dict[str, Any] | None:
-    """Draft an import-sort fix produced by Ruff itself on a temp copy.
+    """Draft a fix produced by Ruff itself on a temp copy of the file.
 
     The repository file is never touched during generation: the original
     bytes are copied to a temp tree (mirroring the root Ruff config when
-    present so sorting matches in-repo behavior for the common layout),
-    `ruff check --select I001 --fix` runs there, and the resulting diff
+    present so the fix matches in-repo behavior for the common layout),
+    `ruff check --select <rule> --fix` runs there, and the resulting diff
     plus a whole-file SHA-256 become the draft. Application re-checks
     the hash, so any drift fails closed. Nested per-directory configs
     are not mirrored — a documented limitation of the temp-copy approach.
+    Only rules with Ruff-classified safe fixes are allowlisted here.
     """
     target = _source_file(root, finding.path)
     if target is None or not shutil.which("ruff"):
@@ -242,7 +249,7 @@ def _sort_draft(
         return None
     relative = target.relative_to(root.resolve()).as_posix()
     try:
-        with tempfile.TemporaryDirectory(prefix="codeproof-sort-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="codeproof-fix-") as tmp:
             tmp_root = Path(tmp)
             tmp_file = tmp_root / relative
             tmp_file.parent.mkdir(parents=True, exist_ok=True)
@@ -256,7 +263,7 @@ def _sort_draft(
                         pass
             try:
                 run_bounded(
-                    ["ruff", "check", "--select", "I001", "--fix", str(tmp_file)],
+                    ["ruff", "check", "--select", rule, "--fix", str(tmp_file)],
                     cwd=tmp_root,
                     timeout=30,
                     max_output_bytes=1_000_000,
@@ -270,7 +277,7 @@ def _sort_draft(
     if len(fixed_bytes) > MAX_FILE_BYTES:
         return None
     # Ruff may normalize CRLF line endings while fixing; a difference in
-    # endings alone is not a sorting change.
+    # endings alone is not a fixable change.
     if fixed_bytes.replace(b"\r\n", b"\n") == original_bytes.replace(b"\r\n", b"\n"):
         return None
     try:
@@ -294,14 +301,19 @@ def _sort_draft(
     first_line = (
         original_lines[line_no - 1] if 1 <= line_no <= len(original_lines) else ""
     )
+    if rule == "I001":
+        kind, detail = "sort_imports", "sorted import block (ruff I001)"
+    else:
+        kind, detail = "ruff_safe_fix", f"applied ruff safe fix ({rule})"
     return {
-        "kind": "sort_imports",
+        "kind": kind,
+        "rule": rule,
         "path": relative,
         "line": line_no,
         "original": first_line,
         "updated_line": None,
         "bound_name": "",
-        "detail": "sorted import block (ruff I001)",
+        "detail": detail,
         "diff": diff,
         "applied": False,
         "warning": "Review and apply manually; CodeProof does not write source files.",
@@ -319,17 +331,18 @@ def _fix_draft(
     Allowlist: (a) single physical line unused-import removal for
     plain/aliased/multi-name from-imports where the symbol Ruff reported
     is removed (draft carries the replacement line or None for deletion);
-    (b) I001 import sorting via Ruff itself on a temp copy (whole-file
-    draft guarded by SHA-256). `codeproof fix` applies exactly what was
-    previewed, with drift checks against the original line/file.
+    (b) I001 import sorting and SAFE_RUFF_FIX_RULES, via Ruff itself on a
+    temp copy (whole-file drafts guarded by SHA-256). `codeproof fix`
+    applies exactly what was previewed, with drift checks against the
+    original line/file.
     """
     if root is None or finding is None:
         return None
     rule = str(finding.rule or "").upper()
-    if result.name != "ruff" or rule not in {"F401", "I001"}:
+    if result.name != "ruff" or rule not in {"F401", "I001"} | SAFE_RUFF_FIX_RULES:
         return None
-    if rule == "I001":
-        return _sort_draft(root, result, finding)
+    if rule != "F401":
+        return _ruff_fix_draft(root, result, finding, rule)
     target = _source_file(root, finding.path)
     if target is None or not finding.line or finding.line < 1:
         return None
@@ -368,6 +381,7 @@ def _fix_draft(
         return None
     return {
         "kind": "remove_unused_import",
+        "rule": "F401",
         "path": relative,
         "line": finding.line,
         "original": original.rstrip("\r\n"),
