@@ -68,6 +68,38 @@ def test_coverage_invalid_config_is_unavailable(tmp_path):
     assert result.status == Status.unavailable
 
 
+def test_coverage_refuses_dtd_entity_xml(tmp_path):
+    # ElementTree expands internal entities: a crafted coverage.xml could
+    # exhaust memory ("billion laughs"). DTD/entity files are refused.
+    root = _coverage_repo(tmp_path)
+    (tmp_path / "coverage.xml").write_text(
+        '<?xml version="1.0"?>\n'
+        "<!DOCTYPE coverage [\n"
+        '  <!ENTITY a "aaaa">\n'
+        "]>\n"
+        '<coverage line-rate="&a;"></coverage>\n'
+    )
+    result = adapters.run("coverage", root, "50", 30, ["src"], ["tests"], 100_000)
+    assert result.status == Status.error
+    assert "DTD or entity declaration" in result.summary
+
+
+def test_coverage_rejects_oversized_xml(tmp_path, monkeypatch):
+    root = _coverage_repo(tmp_path)
+    monkeypatch.setattr(adapters, "MAX_COVERAGE_XML_BYTES", 10)
+    result = adapters.run("coverage", root, "50", 30, ["src"], ["tests"], 100_000)
+    assert result.status == Status.error
+    assert "limit is 10" in result.summary
+
+
+def test_coverage_malformed_xml_is_an_error(tmp_path):
+    root = _coverage_repo(tmp_path)
+    (tmp_path / "coverage.xml").write_text("<coverage")
+    result = adapters.run("coverage", root, "50", 30, ["src"], ["tests"], 100_000)
+    assert result.status == Status.error
+    assert "Could not parse coverage.xml" in result.summary
+
+
 def _fake_generation(monkeypatch, generation_exit):
     calls = []
 

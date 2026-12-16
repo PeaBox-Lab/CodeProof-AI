@@ -8,7 +8,9 @@ import subprocess
 import sys
 import tempfile
 import time
-import xml.etree.ElementTree as ET
+
+# Only coverage.xml is parsed, and DTD/entity declarations are rejected first.
+import xml.etree.ElementTree as ET  # nosec B405
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +25,10 @@ from .config import (
 from .files import python_files
 from .models import CheckResult, Finding, Status
 from .process import run_bounded
+
+# coverage.xml is machine-written but may be committed by third parties, so
+# it is treated as untrusted input: bounded size, no DTD/entity expansion.
+MAX_COVERAGE_XML_BYTES = 64 * 1024 * 1024
 
 
 def _mapping(value: Any) -> dict[str, Any]:
@@ -1131,15 +1137,43 @@ def coverage(
             summary="Requires coverage.xml at the project root",
         )
     try:
-        tree = ET.parse(path)
-    except (ET.ParseError, OSError) as exc:
+        xml_bytes = path.read_bytes()
+    except OSError as exc:
+        return CheckResult(
+            name="coverage",
+            status=Status.error,
+            duration_seconds=round(time.perf_counter() - started, 3),
+            summary=f"Could not read coverage.xml: {exc}",
+        )
+    if len(xml_bytes) > MAX_COVERAGE_XML_BYTES:
+        return CheckResult(
+            name="coverage",
+            status=Status.error,
+            duration_seconds=round(time.perf_counter() - started, 3),
+            summary=(
+                f"coverage.xml is {len(xml_bytes)} bytes; limit is "
+                f"{MAX_COVERAGE_XML_BYTES}"
+            ),
+        )
+    if b"<!DOCTYPE" in xml_bytes or b"<!ENTITY" in xml_bytes:
+        # ElementTree expands internal entities, so a crafted file could
+        # exhaust memory ("billion laughs"). coverage.py never writes these.
+        return CheckResult(
+            name="coverage",
+            status=Status.error,
+            duration_seconds=round(time.perf_counter() - started, 3),
+            summary="coverage.xml contains a DTD or entity declaration; refusing",
+        )
+    try:
+        # DTD/entities are rejected above, so expansion attacks are off the table.
+        root_el = ET.fromstring(xml_bytes)  # nosec B314
+    except ET.ParseError as exc:
         return CheckResult(
             name="coverage",
             status=Status.error,
             duration_seconds=round(time.perf_counter() - started, 3),
             summary=f"Could not parse coverage.xml: {exc}",
         )
-    root_el = tree.getroot()
     try:
         line_rate = float(root_el.get("line-rate", "0"))
         branch_rate = float(root_el.get("branch-rate", "0"))

@@ -4,6 +4,15 @@ All notable changes to CodeProof AI are documented here. Versions follow
 the delivery history in [ROADMAP.md](ROADMAP.md); the authoritative
 stability contract is [docs/compatibility.md](docs/compatibility.md).
 
+## 2.8.1
+
+- Hardened coverage.xml ingestion: the file is size-bounded (64 MB) and
+  DTD/entity declarations are refused before parsing. ElementTree expands
+  internal entities, so a crafted coverage.xml could exhaust memory
+  ("billion laughs"); coverage.py never writes these declarations.
+  Malformed XML remains a contained error. The two reviewed Bandit XML
+  findings are annotated with justified `nosec` comments.
+
 ## 2.8.0
 
 - Second wave of Ruff safe-fix drafts: RET505, RET506, UP032, UP034,

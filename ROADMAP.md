@@ -1,6 +1,6 @@
 # CodeProof-AI — 10-Release Roadmap
 
-Current release: **2.8.0 - second wave of Ruff safe-fix drafts** (see v2.8 entry below; tag/release pending). Previous: 2.7.0 safe-fix drafts, 2.6.0 sort-imports fix drafts.
+Current release: **2.8.1 - coverage.xml hardening** (see v2.8.1 entry below; tag/release pending). Previous: 2.8.0 second safe-fix wave, 2.7.0 safe-fix drafts.
 
 ## Guiding principles
 
@@ -291,6 +291,11 @@ Full UX + structure audit (`docs/ui-redesign.md`), then an additive redesign of 
 - **Allowlist extended after probing:** RET505/RET506 (needless else after return/raise), UP032 (`.format()` to f-string), UP034 (extraneous parentheses), UP039 (needless class parentheses), PIE790 (needless pass), F632 (`is` with literal), UP008 (super with args) are Ruff-classified safe and self-contained under a narrow `--select`, so they join the temp-copy mechanism. Unsafe-only candidates (SIM201/SIM202/C408/C419/E711/E712/B006) stayed out.
 - **RUF100 probed and excluded with evidence:** under `--select RUF100` alone Ruff removes a needed `# noqa: F401` (the suppressed rule is not enabled in that run); a full-context run keeps it. Documented in the allowlist comment and both docs.
 - Tests in `tests/test_v280_safe_fixes.py` (each rule generates without touching the repo, applies byte-exact and verifies; RUF100 gets no draft). Version bumped to 2.8.0; tag/release remain maintainer steps.
+
+### v2.8.1 - coverage.xml hardening - **delivered in working tree**
+
+- **Untrusted XML treated as untrusted:** coverage.xml may be committed by third parties, so ingestion now caps it at 64 MB and refuses DTD/entity declarations before parsing. ElementTree expands internal entities, so a crafted file could exhaust memory ("billion laughs"); coverage.py never writes these. Malformed XML stays a contained error, and the two reviewed Bandit XML findings (B405 import, B314 parse) carry justified `nosec` annotations instead of silent suppression.
+- Tests in `tests/test_v118_workflows.py` (entity-bearing XML refused without expansion, oversized file refused, malformed XML contained). Version bumped to 2.8.1; tag/release remain maintainer steps.
 
 ## Future roadmap (post-2.8)
 
