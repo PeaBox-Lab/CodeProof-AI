@@ -1137,7 +1137,9 @@ def coverage(
             summary="Requires coverage.xml at the project root",
         )
     try:
-        xml_bytes = path.read_bytes()
+        # Bounded read: the cap is a memory bound, not just a post-hoc check.
+        with path.open("rb") as handle:
+            xml_bytes = handle.read(MAX_COVERAGE_XML_BYTES + 1)
     except OSError as exc:
         return CheckResult(
             name="coverage",
@@ -1150,12 +1152,29 @@ def coverage(
             name="coverage",
             status=Status.error,
             duration_seconds=round(time.perf_counter() - started, 3),
-            summary=(
-                f"coverage.xml is {len(xml_bytes)} bytes; limit is "
-                f"{MAX_COVERAGE_XML_BYTES}"
-            ),
+            summary=f"coverage.xml exceeds the {MAX_COVERAGE_XML_BYTES}-byte limit",
         )
-    if b"<!DOCTYPE" in xml_bytes or b"<!ENTITY" in xml_bytes:
+    # Expat auto-detects UTF-16/UTF-32/EBCDIC, so a byte search for the DTD
+    # marker is not enough (UTF-16 interleaves NULs). Require UTF-8 - the only
+    # encoding coverage.py writes - reject NULs (present in every UTF-16/32
+    # ASCII document), and only then look for DTD/entity declarations.
+    try:
+        xml_text = xml_bytes.decode("utf-8-sig")
+    except UnicodeError:
+        return CheckResult(
+            name="coverage",
+            status=Status.error,
+            duration_seconds=round(time.perf_counter() - started, 3),
+            summary="coverage.xml is not UTF-8; refusing to parse",
+        )
+    if "\x00" in xml_text:
+        return CheckResult(
+            name="coverage",
+            status=Status.error,
+            duration_seconds=round(time.perf_counter() - started, 3),
+            summary="coverage.xml contains NUL bytes; refusing to parse",
+        )
+    if re.search(r"<!(?:doctype|entity)", xml_text, re.IGNORECASE):
         # ElementTree expands internal entities, so a crafted file could
         # exhaust memory ("billion laughs"). coverage.py never writes these.
         return CheckResult(
@@ -1165,7 +1184,8 @@ def coverage(
             summary="coverage.xml contains a DTD or entity declaration; refusing",
         )
     try:
-        # DTD/entities are rejected above, so expansion attacks are off the table.
+        # Only UTF-8 without NULs reaches here, and DTD/entities are rejected,
+        # so expansion attacks are off the table.
         root_el = ET.fromstring(xml_bytes)  # nosec B314
     except ET.ParseError as exc:
         return CheckResult(

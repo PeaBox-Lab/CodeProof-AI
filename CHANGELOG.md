@@ -6,12 +6,15 @@ stability contract is [docs/compatibility.md](docs/compatibility.md).
 
 ## 2.8.1
 
-- Hardened coverage.xml ingestion: the file is size-bounded (64 MB) and
+- Hardened coverage.xml ingestion: the file is read with a 64 MB bound and
   DTD/entity declarations are refused before parsing. ElementTree expands
   internal entities, so a crafted coverage.xml could exhaust memory
-  ("billion laughs"); coverage.py never writes these declarations.
-  Malformed XML remains a contained error. The two reviewed Bandit XML
-  findings are annotated with justified `nosec` comments.
+  ("billion laughs"); coverage.py never writes these declarations. The
+  check is encoding-aware - only UTF-8 (what coverage.py writes) is
+  accepted and NUL bytes are rejected, so Expat's UTF-16/32/EBCDIC
+  auto-detection cannot bypass the DTD marker search. Malformed XML
+  remains a contained error. The two reviewed Bandit XML findings are
+  annotated with justified `nosec` comments.
 
 ## 2.8.0
 

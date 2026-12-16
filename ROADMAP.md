@@ -294,8 +294,8 @@ Full UX + structure audit (`docs/ui-redesign.md`), then an additive redesign of 
 
 ### v2.8.1 - coverage.xml hardening - **delivered in working tree**
 
-- **Untrusted XML treated as untrusted:** coverage.xml may be committed by third parties, so ingestion now caps it at 64 MB and refuses DTD/entity declarations before parsing. ElementTree expands internal entities, so a crafted file could exhaust memory ("billion laughs"); coverage.py never writes these. Malformed XML stays a contained error, and the two reviewed Bandit XML findings (B405 import, B314 parse) carry justified `nosec` annotations instead of silent suppression.
-- Tests in `tests/test_v118_workflows.py` (entity-bearing XML refused without expansion, oversized file refused, malformed XML contained). Version bumped to 2.8.1; tag/release remain maintainer steps.
+- **Untrusted XML treated as untrusted:** coverage.xml may be committed by third parties, so ingestion now reads it with a 64 MB bound and refuses DTD/entity declarations before parsing. ElementTree expands internal entities, so a crafted file could exhaust memory ("billion laughs"); coverage.py never writes these. The check is encoding-aware: only UTF-8 is accepted and NUL bytes are rejected, because Expat auto-detects UTF-16/32/EBCDIC and a plain byte search for the DTD marker would be bypassable. Malformed XML stays a contained error, and the two reviewed Bandit XML findings (B405 import, B314 parse) carry justified `nosec` annotations instead of silent suppression.
+- Tests in `tests/test_v118_workflows.py` (entity-bearing XML refused, UTF-16 with and without BOM refused, UTF-8 BOM accepted, oversized file refused, malformed XML contained). Version bumped to 2.8.1; tag/release remain maintainer steps.
 
 ## Future roadmap (post-2.8)
 

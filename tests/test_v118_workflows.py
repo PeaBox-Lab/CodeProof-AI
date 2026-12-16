@@ -89,7 +89,49 @@ def test_coverage_rejects_oversized_xml(tmp_path, monkeypatch):
     monkeypatch.setattr(adapters, "MAX_COVERAGE_XML_BYTES", 10)
     result = adapters.run("coverage", root, "50", 30, ["src"], ["tests"], 100_000)
     assert result.status == Status.error
-    assert "limit is 10" in result.summary
+    assert "10-byte limit" in result.summary
+
+
+def test_coverage_refuses_utf16_entity_xml(tmp_path):
+    # Expat auto-detects UTF-16, so a byte search for "<!DOCTYPE" would miss
+    # this; the UTF-8/NUL checks refuse it before parsing.
+    root = _coverage_repo(tmp_path)
+    payload = (
+        '<?xml version="1.0" encoding="utf-16"?>\n'
+        "<!DOCTYPE coverage [\n"
+        '  <!ENTITY a "aaaa">\n'
+        "]>\n"
+        '<coverage line-rate="&a;"></coverage>\n'
+    )
+    (tmp_path / "coverage.xml").write_bytes(payload.encode("utf-16"))
+    result = adapters.run("coverage", root, "50", 30, ["src"], ["tests"], 100_000)
+    assert result.status == Status.error
+    assert "not UTF-8" in result.summary
+
+
+def test_coverage_refuses_utf16_without_bom(tmp_path):
+    # Without a BOM the bytes happen to be valid UTF-8 (ASCII + NULs), so
+    # the NUL check is what stops Expat's auto-detected UTF-16 parse.
+    root = _coverage_repo(tmp_path)
+    payload = (
+        "<!DOCTYPE coverage [\n"
+        '  <!ENTITY a "aaaa">\n'
+        "]>\n"
+        '<coverage line-rate="&a;"></coverage>\n'
+    )
+    (tmp_path / "coverage.xml").write_bytes(payload.encode("utf-16-le"))
+    result = adapters.run("coverage", root, "50", 30, ["src"], ["tests"], 100_000)
+    assert result.status == Status.error
+    assert "NUL bytes" in result.summary
+
+
+def test_coverage_accepts_utf8_with_bom(tmp_path):
+    root = _coverage_repo(tmp_path)
+    (tmp_path / "coverage.xml").write_bytes(
+        b"\xef\xbb\xbf" + _COVERAGE_XML.encode("utf-8")
+    )
+    result = adapters.run("coverage", root, "50", 30, ["src"], ["tests"], 100_000)
+    assert result.status == Status.passed
 
 
 def test_coverage_malformed_xml_is_an_error(tmp_path):
