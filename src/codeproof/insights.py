@@ -249,6 +249,41 @@ def _line_ending(line: str) -> str:
     return line[len(line.rstrip("\r\n")) :]
 
 
+# Above this many lines a mixed-ending file is aligned by content matching
+# (linear) instead of difflib: SequenceMatcher is quadratic in the worst case
+# even with autojunk, and this path only exists to preserve line endings.
+MAX_ENDING_ALIGNMENT_LINES = 10_000
+
+
+def _preserve_endings_by_content(
+    original_lines: list[str], fixed_lines: list[str], dominant: str
+) -> str:
+    """Linear fallback for huge mixed-ending files.
+
+    Greedy content matching (FIFO per content) instead of an alignment;
+    exact when line content is unique, which is the norm.
+    """
+    available: dict[str, list[str]] = {}
+    for line in original_lines:
+        available.setdefault(line.rstrip("\r\n"), []).append(_line_ending(line))
+    result: list[str] = []
+    last = len(fixed_lines) - 1
+    for j, line in enumerate(fixed_lines):
+        content = line.rstrip("\r\n")
+        own = _line_ending(line)
+        endings = available.get(content)
+        if own and endings:
+            ending = endings.pop(0)
+            if not ending and j < last:
+                ending = own or dominant
+        elif own:
+            ending = dominant or own
+        else:
+            ending = ""
+        result.append(content + ending)
+    return "".join(result)
+
+
 def _preserve_line_endings(original: str, fixed: str) -> str:
     """Re-attach the original file's per-line endings to Ruff's output.
 
@@ -256,9 +291,9 @@ def _preserve_line_endings(original: str, fixed: str) -> str:
     verbatim would rewrite untouched lines of a mixed-ending file. Equal
     lines keep their original bytes; changed lines reuse the ending of the
     line they replace, and inserted lines use the file's dominant ending.
-    Uniform-ending files (the common case) take a linear path; only mixed
-    endings pay for a line alignment, and it uses difflib's autojunk so a
-    large repetitive file cannot make the matcher quadratic.
+    Uniform-ending files (the common case) take a linear path; mixed
+    endings align lines only below MAX_ENDING_ALIGNMENT_LINES and fall back
+    to linear content matching above it.
     """
     original_lines = original.splitlines(keepends=True)
     fixed_lines = fixed.splitlines(keepends=True)
@@ -274,6 +309,8 @@ def _preserve_line_endings(original: str, fixed: str) -> str:
     crlf = original.count("\r\n")
     lf = original.count("\n") - crlf
     dominant = "\r\n" if crlf >= lf else "\n"
+    if max(len(original_lines), len(fixed_lines)) > MAX_ENDING_ALIGNMENT_LINES:
+        return _preserve_endings_by_content(original_lines, fixed_lines, dominant)
     matcher = difflib.SequenceMatcher(
         None,
         [line.rstrip("\r\n") for line in original_lines],

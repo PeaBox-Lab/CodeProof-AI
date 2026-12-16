@@ -11,8 +11,9 @@ stability contract is [docs/compatibility.md](docs/compatibility.md).
   rewrote a mixed-ending file entirely to CRLF; untouched lines keep
   their bytes now, changed lines reuse the ending of the line they
   replace, and inserted lines use the file's dominant ending. Uniform-
-  ending files take a linear path; mixed-ending files align lines with
-  difflib's autojunk, so a large file cannot make the matcher quadratic.
+  ending files take a linear path; mixed-ending alignment is capped by a
+  line-count guard with a linear content-matching fallback, so a large or
+  adversarial file cannot make it quadratic.
   Drafts carry the exact replacement (the legacy `replacement_crlf` flag
   stays honored for reports saved by older versions).
 

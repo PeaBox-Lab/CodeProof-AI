@@ -113,3 +113,10 @@ def test_helper_keeps_newline_when_original_last_line_gains_one():
 def test_helper_uses_dominant_ending_when_original_last_line_had_none():
     assert _preserve_line_endings("a\r\nb", "a\nc\n") == "a\r\nc\r\n"
     assert _preserve_line_endings("a\nb", "a\nc\n") == "a\nc\n"
+
+
+def test_helper_huge_mixed_file_uses_linear_fallback(monkeypatch):
+    # Above the guard, endings come from FIFO content matching: matched
+    # lines keep their own ending, a changed line takes the dominant one.
+    monkeypatch.setattr("codeproof.insights.MAX_ENDING_ALIGNMENT_LINES", 2)
+    assert _preserve_line_endings("a\r\nb\nc\r\n", "a\nb\nx\n") == "a\r\nb\nx\r\n"
