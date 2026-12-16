@@ -1,6 +1,6 @@
 # CodeProof-AI — 10-Release Roadmap
 
-Current release: **2.8.1 - coverage.xml hardening** (see v2.8.1 entry below; tag/release pending). Previous: 2.8.0 second safe-fix wave, 2.7.0 safe-fix drafts.
+Current release: **2.8.2 - line-ending-preserving fix drafts** (see v2.8.2 entry below; tag/release pending). Previous: 2.8.1 coverage.xml hardening, 2.8.0 second safe-fix wave.
 
 ## Guiding principles
 
@@ -296,6 +296,11 @@ Full UX + structure audit (`docs/ui-redesign.md`), then an additive redesign of 
 
 - **Untrusted XML treated as untrusted:** coverage.xml may be committed by third parties, so ingestion now reads it with a 64 MB bound and refuses DTD/entity declarations before parsing. ElementTree expands internal entities, so a crafted file could exhaust memory ("billion laughs"); coverage.py never writes these. The check is encoding-aware: only UTF-8 is accepted and NUL bytes are rejected, because Expat auto-detects UTF-16/32/EBCDIC and a plain byte search for the DTD marker would be bypassable. Malformed XML stays a contained error, and the two reviewed Bandit XML findings (B405 import, B314 parse) carry justified `nosec` annotations instead of silent suppression.
 - Tests in `tests/test_v118_workflows.py` (entity-bearing XML refused, UTF-16 with and without BOM refused, UTF-8 BOM accepted, oversized file refused, malformed XML contained). Version bumped to 2.8.1; tag/release remain maintainer steps.
+
+### v2.8.2 - line-ending-preserving fix drafts - **delivered in working tree**
+
+- **Mixed-ending files no longer rewritten wholesale:** Ruff normalizes endings on the temp copy, and application used to convert the entire replacement to CRLF whenever the original contained any CRLF. The draft now re-attaches the original ending per line (`_preserve_line_endings`): equal lines keep their bytes, changed lines reuse the ending of the line they replace, inserted lines use the dominant ending. `replacement_crlf` stays honored for reports saved by older versions but new drafts carry the exact text.
+- Tests in `tests/test_v282_line_endings.py` (mixed CRLF/LF replacement and deletion, pure LF, pure CRLF). Version bumped to 2.8.2; tag/release remain maintainer steps.
 
 ## Future roadmap (post-2.8)
 

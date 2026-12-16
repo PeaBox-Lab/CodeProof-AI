@@ -4,6 +4,16 @@ All notable changes to CodeProof AI are documented here. Versions follow
 the delivery history in [ROADMAP.md](ROADMAP.md); the authoritative
 stability contract is [docs/compatibility.md](docs/compatibility.md).
 
+## 2.8.2
+
+- Whole-file fix drafts now preserve each line's original ending. Ruff
+  normalizes line endings on its temp copy, and application previously
+  rewrote a mixed-ending file entirely to CRLF; untouched lines keep
+  their bytes now, changed lines reuse the ending of the line they
+  replace, and inserted lines use the file's dominant ending. Drafts
+  carry the exact replacement (the legacy `replacement_crlf` flag stays
+  honored for reports saved by older versions).
+
 ## 2.8.1
 
 - Hardened coverage.xml ingestion: the file is read with a 64 MB bound and

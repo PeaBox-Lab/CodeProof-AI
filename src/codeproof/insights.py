@@ -245,6 +245,44 @@ SAFE_RUFF_FIX_RULES = frozenset(
 )
 
 
+def _preserve_line_endings(original: str, fixed: str) -> str:
+    """Re-attach the original file's per-line endings to Ruff's output.
+
+    Ruff normalizes line endings on the temp copy, so writing its output
+    verbatim would rewrite untouched lines of a mixed-ending file. Equal
+    lines keep their original bytes; changed lines reuse the ending of the
+    line they replace, and inserted lines use the file's dominant ending.
+    """
+    original_lines = original.splitlines(keepends=True)
+    fixed_lines = fixed.splitlines(keepends=True)
+    crlf = original.count("\r\n")
+    lf = original.count("\n") - crlf
+    dominant = "\r\n" if crlf > lf else ("\n" if lf else "")
+    matcher = difflib.SequenceMatcher(
+        None,
+        [line.rstrip("\r\n") for line in original_lines],
+        [line.rstrip("\r\n") for line in fixed_lines],
+        autojunk=False,
+    )
+    result: list[str] = []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            result.extend(original_lines[i1:i2])
+            continue
+        for offset, j in enumerate(range(j1, j2)):
+            line = fixed_lines[j]
+            content = line.rstrip("\r\n")
+            if not line.endswith(("\r", "\n")):
+                ending = ""
+            elif i1 + offset < i2:
+                previous = original_lines[i1 + offset]
+                ending = previous[len(previous.rstrip("\r\n")) :]
+            else:
+                ending = dominant
+            result.append(content + ending)
+    return "".join(result)
+
+
 def _ruff_fix_draft(
     root: Path, result: CheckResult, finding: Finding, rule: str
 ) -> dict[str, Any] | None:
@@ -304,6 +342,7 @@ def _ruff_fix_draft(
         fixed_text = fixed_bytes.decode("utf-8")
     except UnicodeError:
         return None
+    fixed_text = _preserve_line_endings(original_text, fixed_text)
     diff = "".join(
         difflib.unified_diff(
             original_text.splitlines(keepends=True),
@@ -338,7 +377,7 @@ def _ruff_fix_draft(
         "warning": "Review and apply manually; CodeProof does not write source files.",
         "expected_sha256": hashlib.sha256(original_bytes).hexdigest(),
         "replacement_text": fixed_text,
-        "replacement_crlf": b"\r\n" in original_bytes,
+        "replacement_crlf": False,
     }
 
 

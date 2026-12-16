@@ -233,6 +233,9 @@ def apply_drafts(
                 continue
             replacement = draft["replacement_text"]
             if draft.get("replacement_crlf"):
+                # Older drafts (saved before 2.8.2) carried Ruff's normalized
+                # text plus a whole-file CRLF flag; new drafts preserve each
+                # line's original ending and set the flag false.
                 replacement = replacement.replace("\r\n", "\n").replace("\n", "\r\n")
             after_bytes = replacement.encode("utf-8")
             try:
