@@ -207,7 +207,8 @@ def read_history(
     connection = sqlite3.connect(database, timeout=10)
     try:
         rows = connection.execute(
-            f"SELECT {columns} FROM runs ORDER BY created DESC LIMIT ?", (limit,)
+            f"SELECT {columns} FROM runs ORDER BY created DESC LIMIT ?",  # nosec B608 - columns is a constant projection
+            (limit,),
         ).fetchall()
     finally:
         connection.close()
@@ -817,7 +818,8 @@ class Workspace:
     def history(self) -> list[dict[str, Any]]:
         with self.connect() as db:
             rows = db.execute(
-                f"SELECT id,created,status,profile,score,passed,findings,error FROM runs ORDER BY created DESC LIMIT {self.retention}"
+                "SELECT id,created,status,profile,score,passed,findings,error FROM runs ORDER BY created DESC LIMIT ?",
+                (self.retention,),
             ).fetchall()
         summaries = []
         with self.lock:
@@ -850,7 +852,8 @@ class Workspace:
             with self.connect() as db:
                 cursor = db.execute(
                     "DELETE FROM runs WHERE id NOT IN "
-                    f"(SELECT id FROM runs ORDER BY created DESC LIMIT {value})"
+                    "(SELECT id FROM runs ORDER BY created DESC LIMIT ?)",
+                    (value,),
                 )
                 pruned = max(cursor.rowcount, 0)
             self.retention = value
@@ -1000,7 +1003,9 @@ class Workspace:
                     ),
                 )
                 db.execute(
-                    f"DELETE FROM runs WHERE id NOT IN (SELECT id FROM runs ORDER BY created DESC LIMIT {self.retention})"
+                    "DELETE FROM runs WHERE id NOT IN "
+                    "(SELECT id FROM runs ORDER BY created DESC LIMIT ?)",
+                    (self.retention,),
                 )
             self.active = id_
             threading.Thread(
