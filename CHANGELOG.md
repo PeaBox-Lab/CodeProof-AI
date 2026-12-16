@@ -15,7 +15,11 @@ stability contract is [docs/compatibility.md](docs/compatibility.md).
   line-count guard with a linear content-matching fallback, so a large or
   adversarial file cannot make it quadratic.
   Drafts carry the exact replacement (the legacy `replacement_crlf` flag
-  stays honored for reports saved by older versions).
+  stays honored for reports saved by older versions). Diff generation is
+  bounded the same way: the common prefix/suffix is trimmed before
+  diffing and hunk headers are shifted back, so the output is
+  byte-identical while the diff cost tracks the changed region, not the
+  file size.
 
 ## 2.8.1
 

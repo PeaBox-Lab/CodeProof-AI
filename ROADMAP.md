@@ -300,7 +300,7 @@ Full UX + structure audit (`docs/ui-redesign.md`), then an additive redesign of 
 ### v2.8.2 - line-ending-preserving fix drafts - **delivered in working tree**
 
 - **Mixed-ending files no longer rewritten wholesale:** Ruff normalizes endings on the temp copy, and application used to convert the entire replacement to CRLF whenever the original contained any CRLF. The draft now re-attaches the original ending per line (`_preserve_line_endings`): equal lines keep their bytes, changed lines reuse the ending of the line they replace, inserted lines use the dominant ending. Uniform-ending files take a linear path; mixed-ending alignment runs only below a line-count guard and falls back to linear content matching above it (683 KB mixed benchmark: ~0.06s; adversarial 100k-line case bounded). `replacement_crlf` stays honored for reports saved by older versions but new drafts carry the exact text.
-- Tests in `tests/test_v282_line_endings.py` (mixed CRLF/LF replacement and deletion, pure LF, pure CRLF, no-final-newline helper cases, guarded fallback). Version bumped to 2.8.2; tag/release remain maintainer steps.
+- Tests in `tests/test_v282_line_endings.py` (mixed CRLF/LF replacement and deletion, pure LF, pure CRLF, no-final-newline helper cases, guarded fallback, trimmed diff byte-identical to the full diff). Diff generation is bounded the same way (common prefix/suffix trimmed, hunk headers shifted back): 100k-line adversarial case 39.8s → 0.02s. Version bumped to 2.8.2; tag/release remain maintainer steps.
 
 ## Future roadmap (post-2.8)
 

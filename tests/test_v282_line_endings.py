@@ -5,12 +5,13 @@ verbatim (or normalizing the whole file to CRLF) would rewrite untouched
 lines of a mixed-ending file, polluting the diff beyond the drafted fix.
 """
 
+import difflib
 import shutil
 
 import pytest
 
 from codeproof.fix import apply_drafts, collect_drafts
-from codeproof.insights import _fix_draft, _preserve_line_endings
+from codeproof.insights import _fix_draft, _preserve_line_endings, _unified_diff
 from codeproof.models import CheckResult, Finding, ScanReport, Status
 
 needs_ruff = pytest.mark.skipif(shutil.which("ruff") is None, reason="no ruff")
@@ -120,3 +121,40 @@ def test_helper_huge_mixed_file_uses_linear_fallback(monkeypatch):
     # lines keep their own ending, a changed line takes the dominant one.
     monkeypatch.setattr("codeproof.insights.MAX_ENDING_ALIGNMENT_LINES", 2)
     assert _preserve_line_endings("a\r\nb\nc\r\n", "a\nb\nx\n") == "a\r\nb\nx\r\n"
+
+
+_DIFF_CASES = [
+    ("middle change", "a\nb\nc\nd\ne\nf\n", "a\nb\nC\nd\ne\nf\n"),
+    ("insert at start", "a\nb\n", "x\na\nb\n"),
+    ("delete at end", "a\nb\nc\n", "a\nb\n"),
+    ("multiple hunks", "a\nb\nc\nd\ne\nf\ng\nh\n", "A\nb\nc\nd\ne\nf\nG\nh\n"),
+    ("no trailing newline", "a\nb", "a\nc"),
+    ("crlf", "a\r\nb\r\nc\r\n", "a\r\nB\r\nc\r\n"),
+    ("first line", "a\nb\nc\n", "A\nb\nc\n"),
+    ("last line", "a\nb\nc\n", "a\nb\nC\n"),
+    (
+        "far from the edges",
+        "x\n" * 30 + "a\n" + "y\n" * 30,
+        "x\n" * 30 + "A\n" + "y\n" * 30,
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "original,fixed",
+    [(o, f) for _, o, f in _DIFF_CASES],
+    ids=[c[0] for c in _DIFF_CASES],
+)
+def test_trimmed_diff_matches_the_full_diff(original, fixed):
+    # The prefix/suffix trim is an optimization only: output must be
+    # byte-identical to diffing the whole file.
+    expected = "".join(
+        difflib.unified_diff(
+            original.splitlines(keepends=True),
+            fixed.splitlines(keepends=True),
+            fromfile="a/src/a.py",
+            tofile="b/src/a.py",
+            n=2,
+        )
+    )
+    assert _unified_diff(original, fixed, "src/a.py") == expected

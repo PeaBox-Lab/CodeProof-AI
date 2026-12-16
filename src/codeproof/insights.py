@@ -343,6 +343,56 @@ def _preserve_line_endings(original: str, fixed: str) -> str:
     return "".join(result)
 
 
+_HUNK_HEADER = re.compile(r"^@@ -(\d+)(,\d+)? \+(\d+)(,\d+)? @@", re.MULTILINE)
+
+
+def _unified_diff(original_text: str, fixed_text: str, relative: str) -> str:
+    """unified_diff over the changed region only, with identical output.
+
+    SequenceMatcher is quadratic in the worst case; trimming the common
+    prefix/suffix first bounds the cost by the size of the changed region
+    (plus context). Hunk headers are shifted back so the result matches
+    the untrimmed diff exactly.
+    """
+    original_lines = original_text.splitlines(keepends=True)
+    fixed_lines = fixed_text.splitlines(keepends=True)
+    start = 0
+    limit = min(len(original_lines), len(fixed_lines))
+    while start < limit and original_lines[start] == fixed_lines[start]:
+        start += 1
+    end_original, end_fixed = len(original_lines), len(fixed_lines)
+    while (
+        end_original > start
+        and end_fixed > start
+        and original_lines[end_original - 1] == fixed_lines[end_fixed - 1]
+    ):
+        end_original -= 1
+        end_fixed -= 1
+    context = 2
+    slice_start = max(0, start - context)
+    diff = "".join(
+        difflib.unified_diff(
+            original_lines[
+                slice_start : min(len(original_lines), end_original + context)
+            ],
+            fixed_lines[slice_start : min(len(fixed_lines), end_fixed + context)],
+            fromfile=f"a/{relative}",
+            tofile=f"b/{relative}",
+            n=context,
+        )
+    )
+    if slice_start and diff:
+
+        def shift(match: re.Match[str]) -> str:
+            return (
+                f"@@ -{int(match.group(1)) + slice_start}{match.group(2) or ''} "
+                f"+{int(match.group(3)) + slice_start}{match.group(4) or ''} @@"
+            )
+
+        diff = _HUNK_HEADER.sub(shift, diff)
+    return diff
+
+
 def _ruff_fix_draft(
     root: Path, result: CheckResult, finding: Finding, rule: str
 ) -> dict[str, Any] | None:
@@ -403,15 +453,7 @@ def _ruff_fix_draft(
     except UnicodeError:
         return None
     fixed_text = _preserve_line_endings(original_text, fixed_text)
-    diff = "".join(
-        difflib.unified_diff(
-            original_text.splitlines(keepends=True),
-            fixed_text.splitlines(keepends=True),
-            fromfile=f"a/{relative}",
-            tofile=f"b/{relative}",
-            n=2,
-        )
-    )
+    diff = _unified_diff(original_text, fixed_text, relative)
     if not diff:
         return None
     line_no = int(finding.line or 1)
