@@ -16,10 +16,9 @@ stability contract is [docs/compatibility.md](docs/compatibility.md).
   adversarial file cannot make it quadratic.
   Drafts carry the exact replacement (the legacy `replacement_crlf` flag
   stays honored for reports saved by older versions). Diff generation is
-  bounded the same way: the common prefix/suffix is trimmed before
-  diffing and hunk headers are shifted back, so the output is
-  byte-identical while the diff cost tracks the changed region, not the
-  file size.
+  exact below the same line-count guard; above it the draft shows a
+  positional preview capped at 60 lines and marked truncated (the diff
+  is display-only - application uses `replacement_text`).
 
 ## 2.8.1
 

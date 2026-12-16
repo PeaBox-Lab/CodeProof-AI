@@ -266,20 +266,27 @@ def _preserve_endings_by_content(
     available: dict[str, list[str]] = {}
     for line in original_lines:
         available.setdefault(line.rstrip("\r\n"), []).append(_line_ending(line))
+    cursor: dict[str, int] = {}
     result: list[str] = []
     last = len(fixed_lines) - 1
     for j, line in enumerate(fixed_lines):
         content = line.rstrip("\r\n")
         own = _line_ending(line)
         endings = available.get(content)
-        if own and endings:
-            ending = endings.pop(0)
-            if not ending and j < last:
-                ending = own or dominant
+        position = cursor.get(content, 0)
+        if endings is not None and position < len(endings):
+            # Content matches: keep that occurrence's original ending,
+            # even when the fixed line has none (same as the matcher path).
+            ending = endings[position]
+            cursor[content] = position + 1
         elif own:
+            # Unmatched line: Ruff's own ending is normalized, so the
+            # file's dominant ending is the better guess.
             ending = dominant or own
         else:
             ending = ""
+        if not ending and j < last:
+            ending = dominant or own
         result.append(content + ending)
     return "".join(result)
 
@@ -343,54 +350,84 @@ def _preserve_line_endings(original: str, fixed: str) -> str:
     return "".join(result)
 
 
-_HUNK_HEADER = re.compile(r"^@@ -(\d+)(,\d+)? \+(\d+)(,\d+)? @@", re.MULTILINE)
+# Above this many lines the display diff becomes a bounded positional
+# preview instead of difflib's exact diff: SequenceMatcher is quadratic in
+# the worst case (a whole-file change), and the diff is display-only - the
+# draft applies replacement_text, never the diff.
+MAX_DIFF_ALIGNMENT_LINES = 10_000
+MAX_PREVIEW_LINES = 60
+
+
+def _preview_diff(
+    original_lines: list[str], fixed_lines: list[str], relative: str
+) -> str:
+    """Bounded, positional diff preview for very large files.
+
+    Aligns by position (common prefix and suffix trimmed) instead of by
+    content, so it never runs the quadratic matcher; the body is capped at
+    MAX_PREVIEW_LINES lines and marked truncated when it was cut. This is
+    not a patch - below MAX_DIFF_ALIGNMENT_LINES the exact diff is used.
+    """
+    common = min(len(original_lines), len(fixed_lines))
+    prefix = 0
+    while prefix < common and original_lines[prefix] == fixed_lines[prefix]:
+        prefix += 1
+    suffix = 0
+    while (
+        suffix < common - prefix
+        and original_lines[len(original_lines) - 1 - suffix]
+        == fixed_lines[len(fixed_lines) - 1 - suffix]
+    ):
+        suffix += 1
+    removed = original_lines[prefix : len(original_lines) - suffix]
+    added = fixed_lines[prefix : len(fixed_lines) - suffix]
+    if not removed and not added:
+        return ""
+    old_start = prefix + 1 if removed else prefix
+    new_start = prefix + 1 if added else prefix
+    out = [
+        f"--- a/{relative}\n",
+        f"+++ b/{relative}\n",
+        f"@@ -{old_start},{len(removed)} +{new_start},{len(added)} @@\n",
+    ]
+    shown = 0
+    for marker, lines in (("-", removed), ("+", added)):
+        for line in lines:
+            if shown >= MAX_PREVIEW_LINES:
+                break
+            if line.endswith("\n"):
+                out.append(marker + line)
+            else:
+                out.append(marker + line + "\n\\ No newline at end of file\n")
+            shown += 1
+    if shown < len(removed) + len(added):
+        out.append(
+            f"... preview truncated: {len(removed)} removed, {len(added)} added\n"
+        )
+    return "".join(out)
 
 
 def _unified_diff(original_text: str, fixed_text: str, relative: str) -> str:
-    """unified_diff over the changed region only, with identical output.
+    """Exact unified diff, with a bounded preview for very large files.
 
-    SequenceMatcher is quadratic in the worst case; trimming the common
-    prefix/suffix first bounds the cost by the size of the changed region
-    (plus context). Hunk headers are shifted back so the result matches
-    the untrimmed diff exactly.
+    Below MAX_DIFF_ALIGNMENT_LINES the output is byte-identical to
+    difflib.unified_diff(..., n=2). Above it a positional, capped preview
+    is shown instead: SequenceMatcher is quadratic in the worst case and
+    the diff is display-only.
     """
     original_lines = original_text.splitlines(keepends=True)
     fixed_lines = fixed_text.splitlines(keepends=True)
-    start = 0
-    limit = min(len(original_lines), len(fixed_lines))
-    while start < limit and original_lines[start] == fixed_lines[start]:
-        start += 1
-    end_original, end_fixed = len(original_lines), len(fixed_lines)
-    while (
-        end_original > start
-        and end_fixed > start
-        and original_lines[end_original - 1] == fixed_lines[end_fixed - 1]
-    ):
-        end_original -= 1
-        end_fixed -= 1
-    context = 2
-    slice_start = max(0, start - context)
-    diff = "".join(
+    if max(len(original_lines), len(fixed_lines)) > MAX_DIFF_ALIGNMENT_LINES:
+        return _preview_diff(original_lines, fixed_lines, relative)
+    return "".join(
         difflib.unified_diff(
-            original_lines[
-                slice_start : min(len(original_lines), end_original + context)
-            ],
-            fixed_lines[slice_start : min(len(fixed_lines), end_fixed + context)],
+            original_lines,
+            fixed_lines,
             fromfile=f"a/{relative}",
             tofile=f"b/{relative}",
-            n=context,
+            n=2,
         )
     )
-    if slice_start and diff:
-
-        def shift(match: re.Match[str]) -> str:
-            return (
-                f"@@ -{int(match.group(1)) + slice_start}{match.group(2) or ''} "
-                f"+{int(match.group(3)) + slice_start}{match.group(4) or ''} @@"
-            )
-
-        diff = _HUNK_HEADER.sub(shift, diff)
-    return diff
 
 
 def _ruff_fix_draft(

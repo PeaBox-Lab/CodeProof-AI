@@ -137,6 +137,9 @@ _DIFF_CASES = [
         "x\n" * 30 + "a\n" + "y\n" * 30,
         "x\n" * 30 + "A\n" + "y\n" * 30,
     ),
+    # A greedy prefix/suffix trim changed this hunk's header (validator
+    # counterexample): keep the exact-diff guarantee pinned.
+    ("repeated lines", "a\na\na\n", "b\na\na\na\na\n"),
 ]
 
 
@@ -145,9 +148,7 @@ _DIFF_CASES = [
     [(o, f) for _, o, f in _DIFF_CASES],
     ids=[c[0] for c in _DIFF_CASES],
 )
-def test_trimmed_diff_matches_the_full_diff(original, fixed):
-    # The prefix/suffix trim is an optimization only: output must be
-    # byte-identical to diffing the whole file.
+def test_under_the_guard_the_diff_is_the_full_diff(original, fixed):
     expected = "".join(
         difflib.unified_diff(
             original.splitlines(keepends=True),
@@ -158,3 +159,41 @@ def test_trimmed_diff_matches_the_full_diff(original, fixed):
         )
     )
     assert _unified_diff(original, fixed, "src/a.py") == expected
+
+
+def test_large_diff_becomes_a_bounded_preview(monkeypatch):
+    monkeypatch.setattr("codeproof.insights.MAX_DIFF_ALIGNMENT_LINES", 4)
+    monkeypatch.setattr("codeproof.insights.MAX_PREVIEW_LINES", 3)
+    original = "same\n" + "old\n" * 6 + "tail\n"
+    fixed = "same\n" + "new\n" * 6 + "tail\n"
+    preview = _unified_diff(original, fixed, "src/a.py")
+    lines = preview.splitlines()
+    assert lines[0] == "--- a/src/a.py"
+    assert lines[1] == "+++ b/src/a.py"
+    assert lines[2] == "@@ -2,6 +2,6 @@"
+    assert lines[3:6] == ["-old"] * 3
+    assert lines[-1] == "... preview truncated: 6 removed, 6 added"
+    # Bounded: the body never exceeds the preview cap.
+    assert sum(1 for line in lines[2:] if line[:1] in "+-") <= 3
+
+
+def test_large_preview_marks_a_missing_final_newline(monkeypatch):
+    monkeypatch.setattr("codeproof.insights.MAX_DIFF_ALIGNMENT_LINES", 1)
+    preview = _unified_diff("a\nb", "a\nc", "src/a.py")
+    assert "-b\n\\ No newline at end of file" in preview
+    assert "+c\n\\ No newline at end of file" in preview
+
+
+def test_large_preview_is_empty_when_nothing_changed(monkeypatch):
+    monkeypatch.setattr("codeproof.insights.MAX_DIFF_ALIGNMENT_LINES", 1)
+    assert _unified_diff("a\nb\n", "a\nb\n", "src/a.py") == ""
+
+
+def test_fallback_agrees_with_the_matcher_on_a_dropped_final_newline(monkeypatch):
+    # Mixed endings so the matcher path runs; the content-matched last line
+    # keeps its original ending even though the fixed text has none.
+    original, fixed = "x\r\ny\n", "x\ny"
+    exact = _preserve_line_endings(original, fixed)
+    assert exact == "x\r\ny\n"
+    monkeypatch.setattr("codeproof.insights.MAX_ENDING_ALIGNMENT_LINES", 1)
+    assert _preserve_line_endings(original, fixed) == exact
