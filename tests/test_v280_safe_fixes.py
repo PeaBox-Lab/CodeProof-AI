@@ -115,9 +115,10 @@ def test_second_wave_apply_verifies_and_matches(tmp_path, rule):
 
 @needs_ruff
 def test_ruf100_stays_out_of_the_allowlist(tmp_path):
-    # Under `--select RUF100` alone Ruff removes a *needed* noqa; the
-    # allowlist must not draft it (see the comment in insights.py).
-    content = "import os  # noqa: F401\nprint(os)\n"
+    # Under `--select RUF100` alone Ruff strips this *needed* noqa (F401 is
+    # not enabled in that run); the allowlist must not draft it. See the
+    # comment in insights.py.
+    content = "import os  # noqa: F401\n"
     target = _seed(tmp_path, content)
     finding = _finding("RUF100", 1)
     assert "RUF100" not in SAFE_RUFF_FIX_RULES
