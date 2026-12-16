@@ -76,6 +76,35 @@ def test_imports_reverifies_a_failure_caused_by_a_batch_neighbour(tmp_path):
     assert result.findings == []
 
 
+def test_imports_does_not_trust_a_preloaded_name(tmp_path):
+    # 'json' used to be imported by the driver itself, so a project module
+    # named json was silently reported ok without ever executing.
+    (tmp_path / "json.py").write_text("raise RuntimeError('shadowed json')\n")
+    result = imports(tmp_path, ["."], 60)
+    assert result.status == "failed"
+    assert [finding.path for finding in result.findings] == ["json.py"]
+    assert "shadowed json" in result.findings[0].message
+
+
+def test_imports_reverifies_a_module_preloaded_by_a_neighbour(tmp_path):
+    # helper is imported by a_first before its own turn: it is re-verified
+    # alone instead of being trusted or falsely reported.
+    (tmp_path / "a_first.py").write_text("import helper\n")
+    (tmp_path / "helper.py").write_text("value = 1\n")
+    result = imports(tmp_path, ["."], 60)
+    assert result.status == "passed"
+    assert result.findings == []
+
+
+def test_imports_system_exit_matches_subprocess_semantics(tmp_path):
+    # The old per-module subprocess treated exit code 0 as success.
+    (tmp_path / "exits_zero.py").write_text("import sys\nsys.exit(0)\n")
+    (tmp_path / "exits_two.py").write_text("import sys\nsys.exit(2)\n")
+    result = imports(tmp_path, ["."], 60)
+    assert result.status == "failed"
+    assert [finding.path for finding in result.findings] == ["exits_two.py"]
+
+
 def test_subprocess_timeout_and_launch_failure(monkeypatch, tmp_path):
     monkeypatch.setattr("shutil.which", lambda name: "/bin/tool")
     for error in (subprocess.TimeoutExpired("ruff", 1), OSError("cannot start")):

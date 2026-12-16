@@ -755,27 +755,50 @@ def syntax(root: Path, sources: list[str]) -> CheckResult:
 # One interpreter per module made `imports` dominate scan time: every module
 # paid interpreter startup plus a fresh import of the same dependencies.
 # Modules now import in batches inside one interpreter. Outcomes travel
-# through a JSONL side file, not stdout, so noisy modules cannot destroy the
-# protocol and a hard interpreter crash still leaves flushed results
-# readable. A batch is only a fast pre-filter: every failure or crash suspect
-# is re-verified alone in a pristine interpreter, so a batch neighbour can
+# through an append-only side file (NUL-separated, detail hex-encoded), not
+# stdout, so noisy modules cannot destroy the protocol and a hard
+# interpreter crash still leaves flushed results readable. The driver imports
+# nothing but sys up front, so a project module named json, traceback, etc.
+# is not silently shadowed by the driver itself; a module already present in
+# sys.modules is reported PRELOADED instead of trusted as a success. A batch
+# is only a fast pre-filter: every failure, preloaded or crash suspect is
+# re-verified alone in a pristine interpreter, so a batch neighbour can
 # neither cause nor hide a module's failure.
 IMPORT_BATCH = 64
+IMPORT_PRELOADED = "PRELOADED"
 IMPORT_DRIVER = """\
-import json, sys, traceback
+import sys
+initial = set(sys.modules)
 results_path, base = sys.argv[1], sys.argv[2]
 sys.path.insert(0, base)
 handle = open(results_path, "a", encoding="utf-8", errors="replace")
-def emit(payload):
-    handle.write(json.dumps(payload) + "\\n")
+def emit(index, ok, detail=""):
+    handle.write("%d\\0%d\\0%s\\n" % (index, 1 if ok else 0, detail.encode("utf-8").hex()))
     handle.flush()
 for index in range(3, len(sys.argv)):
+    name = sys.argv[index]
+    if name in sys.modules:
+        if name in initial:
+            # The driver or interpreter itself supplied this name: the
+            # project module never ran and must be re-verified alone.
+            emit(index - 3, False, "PRELOADED")
+        else:
+            # Imported earlier in this batch: it genuinely executed here.
+            emit(index - 3, True)
+        continue
     try:
-        __import__(sys.argv[index])
+        __import__(name)
+    except SystemExit as exc:
+        # Match the old subprocess semantics: exit 0 (or None) is success.
+        if exc.code is None or exc.code == 0:
+            emit(index - 3, True)
+        else:
+            emit(index - 3, False, "SystemExit: %r" % (exc.code,))
     except BaseException:
-        emit({"index": index - 3, "ok": False, "detail": traceback.format_exc()[-800:]})
+        import traceback
+        emit(index - 3, False, traceback.format_exc()[-800:])
     else:
-        emit({"index": index - 3, "ok": True})
+        emit(index - 3, True)
 """
 
 
@@ -785,13 +808,13 @@ def _import_batch(
     modules: list[str],
     timeout: float,
     max_output_bytes: int,
-) -> tuple[list[tuple[bool, str]], str | None]:
+) -> tuple[list[tuple[bool, str] | None], str | None]:
     """Import ``modules`` in one interpreter.
 
-    Returns ``(outcomes, crashed)``: ``outcomes`` holds ``(ok, detail)`` for
-    every module that flushed a result, and ``crashed`` names the first
-    module whose import killed the interpreter (later modules were never
-    attempted).
+    Returns ``(outcomes, crashed)``: ``outcomes[i]`` is ``(ok, detail)`` when
+    module *i* flushed a result and ``None`` when it never ran (the
+    interpreter crashed first); ``crashed`` names the first module that
+    never ran.
     """
     handle, raw = tempfile.mkstemp(prefix="codeproof-imports-", suffix=".jsonl")
     os.close(handle)
@@ -821,25 +844,22 @@ def _import_batch(
             results_path.unlink()
         except OSError:
             pass
-    outcomes: list[tuple[bool, str]] = [(False, "") for _ in modules]
+    outcomes: list[tuple[bool, str] | None] = [None for _ in modules]
     for line in lines[: len(modules)]:
+        parts = line.split("\0")
+        if len(parts) != 3:
+            continue
         try:
-            entry = json.loads(line)
+            index = int(parts[0])
+            ok = parts[1] == "1"
+            detail = bytes.fromhex(parts[2]).decode("utf-8", errors="replace")
         except ValueError:
             continue
-        index = entry.get("index")
-        if not isinstance(index, int) or not 0 <= index < len(modules):
+        if not 0 <= index < len(modules):
             continue
-        outcomes[index] = (
-            entry.get("ok") is True,
-            str(entry.get("detail") or "")[-800:],
-        )
+        outcomes[index] = (ok, detail[-800:])
     crashed = next(
-        (
-            modules[index]
-            for index, outcome in enumerate(outcomes)
-            if outcome == (False, "")
-        ),
+        (modules[index] for index, outcome in enumerate(outcomes) if outcome is None),
         None,
     )
     return outcomes, crashed
@@ -924,11 +944,13 @@ def imports(
                 else None
             )
             last_attempted = crash_index if crash_index is not None else len(batch) - 1
-            suspects = [
-                (path, module)
-                for index, (path, module) in enumerate(batch)
-                if index <= last_attempted and outcomes[index][0] is False
-            ]
+            suspects: list[tuple[Path, str]] = []
+            for index, (path, module) in enumerate(batch):
+                if index > last_attempted:
+                    break
+                outcome = outcomes[index]
+                if outcome is None or outcome[0] is False:
+                    suspects.append((path, module))
             if crash_index is not None:
                 # Modules after the crash were never attempted: queue them.
                 pending = batch[crash_index + 1 :] + pending
@@ -949,8 +971,16 @@ def imports(
                         findings=findings,
                         summary=str(exc),
                     )
-                ok, detail = verified[0]
-                record(path, module, ok, detail, verified_crash is not None)
+                outcome = verified[0]
+                if outcome is not None and outcome[0]:
+                    continue
+                if outcome is not None and outcome[1] == IMPORT_PRELOADED:
+                    # Nothing else ran in this pristine interpreter, so the
+                    # name can never resolve to the project module (a
+                    # builtin/stdlib name); the old per-module run agreed.
+                    continue
+                ok, detail = outcome if outcome is not None else (False, "")
+                record(path, module, ok, detail, outcome is None)
     return CheckResult(
         name="imports",
         status=Status.failed

@@ -122,11 +122,14 @@ def _verify(
     files = sorted({entry["path"] for entry in applied})
     bound_by_file: dict[str, set[str]] = {}
     codes_by_file: dict[str, set[str]] = {}
+    whole_files: set[str] = set()
     for entry in applied:
         bound_by_file.setdefault(entry["path"], set()).add(entry["bound_name"])
         codes_by_file.setdefault(entry["path"], set()).update(
             entry.get("rule_codes") or []
         )
+        if entry.get("kind") in WHOLE_FILE_KINDS:
+            whole_files.add(entry["path"])
     cmd = ["ruff", "check", *files, "--output-format", "json"]
     try:
         cp = run_bounded(
@@ -168,7 +171,10 @@ def _verify(
             record = {"path": normalized, "code": code, "message": message[:300]}
             if code == "F401" and name in bound_names:
                 still_present.append(record)
-            elif code == "F821" and name in bound_names:
+            elif code == "F821" and (name in bound_names or normalized in whole_files):
+                # Whole-file drafts have no bound name; any F821 in such a
+                # file is treated as new (conservative: a pre-existing one
+                # also fails the run closed for review).
                 new_errors.append(record)
             elif code in codes_by_file.get(normalized, set()) and code != "F401":
                 still_present.append(record)
