@@ -18,6 +18,7 @@ from codeproof.fix import apply_drafts, collect_drafts
 from codeproof.insights import _fix_draft, insights_for
 from codeproof.models import CheckResult, Finding, ScanReport, Status
 from codeproof.reporting import write as write_report
+from codeproof.workspace import Workspace
 
 runner = CliRunner()
 needs_ruff = pytest.mark.skipif(shutil.which("ruff") is None, reason="no ruff")
@@ -233,3 +234,45 @@ def test_insights_exposes_safe_fix_draft(tmp_path):
     assert draft is not None and draft["kind"] == "ruff_safe_fix"
     assert draft["rule"] == "E713"
     assert payload["counts"]["fix_drafts"] == 1
+
+
+@needs_git
+@needs_ruff
+def test_workspace_apply_fix_targets_safe_fix_draft(tmp_path):
+    # The workspace apply path (POST /api/fix) must accept the new whole-file
+    # kind through the same single-draft selector as F401/I001.
+    (tmp_path / ".gitignore").write_text(".codeproof/\n")
+    (tmp_path / ".codeproof.yml").write_text(
+        "required_tools: []\nsource_paths: [src]\ntest_paths: [tests]\n"
+        "checks:\n  ruff: {weight: 100}\n"
+    )
+    content, line, _ = CASES["F541"]
+    _seed(tmp_path, content)
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-qm", "base")
+    workspace = Workspace(tmp_path)
+    with workspace.connect() as db:
+        db.execute(
+            "INSERT INTO runs(id,created,status,profile,report,error,score,passed,findings) VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                "run-safe-1",
+                "2026-12-16T00:00:00+00:00",
+                "complete",
+                "policy",
+                _report(tmp_path, [_finding("F541", line)]).model_dump_json(),
+                None,
+                50,
+                0,
+                1,
+            ),
+        )
+    result = workspace.apply_fix(
+        "run-safe-1", consent=True, only=("src/a.py", line, "")
+    )
+    assert result["success"] is True, result
+    assert (tmp_path / "src" / "a.py").read_text() == 'x = "hello"\nprint(x)\n'
+    receipt = json.loads((tmp_path / ".codeproof" / "fix-receipt.json").read_text())
+    assert receipt["applied"][0]["kind"] == "ruff_safe_fix"
+    assert receipt["applied"][0]["rule_codes"] == ["F541"]
+    assert receipt["verification"]["status"] == "passed"
