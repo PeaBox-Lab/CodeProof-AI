@@ -184,6 +184,21 @@ def test_large_preview_marks_a_missing_final_newline(monkeypatch):
     assert "+c\n\\ No newline at end of file" in preview
 
 
+def test_large_preview_omits_single_line_counts(monkeypatch):
+    monkeypatch.setattr("codeproof.insights.MAX_DIFF_ALIGNMENT_LINES", 1)
+    preview = _unified_diff("keep\nold\n", "keep\nnew\n", "src/a.py")
+    assert preview.splitlines()[2] == "@@ -2 +2 @@"
+
+
+def test_large_preview_only_marks_no_newline_at_eof(monkeypatch):
+    monkeypatch.setattr("codeproof.insights.MAX_DIFF_ALIGNMENT_LINES", 1)
+    # splitlines() splits on a form feed mid-file; that is not a missing
+    # end-of-file newline.
+    preview = _unified_diff("a\x0cb\n", "A\x0cB\n", "src/a.py")
+    assert "-a\x0c" in preview
+    assert "\\ No newline at end of file" not in preview
+
+
 def test_large_preview_is_empty_when_nothing_changed(monkeypatch):
     monkeypatch.setattr("codeproof.insights.MAX_DIFF_ALIGNMENT_LINES", 1)
     assert _unified_diff("a\nb\n", "a\nb\n", "src/a.py") == ""

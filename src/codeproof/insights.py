@@ -251,8 +251,10 @@ def _line_ending(line: str) -> str:
 
 # Above this many lines a mixed-ending file is aligned by content matching
 # (linear) instead of difflib: SequenceMatcher is quadratic in the worst case
-# even with autojunk, and this path only exists to preserve line endings.
-MAX_ENDING_ALIGNMENT_LINES = 10_000
+# and autojunk does not save it (repeats just under its 1% threshold evade
+# it - 10k adversarial lines took 11s), so the guard is the real bound.
+# Measured worst case just below it: ~0.1s.
+MAX_ENDING_ALIGNMENT_LINES = 2_000
 
 
 def _preserve_endings_by_content(
@@ -385,20 +387,25 @@ def _preview_diff(
         return ""
     old_start = prefix + 1 if removed else prefix
     new_start = prefix + 1 if added else prefix
+    old_range = f"{old_start}" if len(removed) == 1 else f"{old_start},{len(removed)}"
+    new_range = f"{new_start}" if len(added) == 1 else f"{new_start},{len(added)}"
     out = [
         f"--- a/{relative}\n",
         f"+++ b/{relative}\n",
-        f"@@ -{old_start},{len(removed)} +{new_start},{len(added)} @@\n",
+        f"@@ -{old_range} +{new_range} @@\n",
     ]
     shown = 0
     for marker, lines in (("-", removed), ("+", added)):
-        for line in lines:
+        for index, line in enumerate(lines):
             if shown >= MAX_PREVIEW_LINES:
                 break
-            if line.endswith("\n"):
-                out.append(marker + line)
-            else:
-                out.append(marker + line + "\n\\ No newline at end of file\n")
+            out.append(marker + line)
+            if not line.endswith("\n"):
+                # splitlines() also splits on form feeds, so only the last
+                # line of the file can genuinely be missing its newline.
+                out.append("\n")
+                if suffix == 0 and index == len(lines) - 1:
+                    out.append("\\ No newline at end of file\n")
             shown += 1
     if shown < len(removed) + len(added):
         out.append(
