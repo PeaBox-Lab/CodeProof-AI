@@ -1,6 +1,6 @@
 # CodeProof-AI — 10-Release Roadmap
 
-Current release: **2.7.0 — Ruff safe-fix drafts** (see v2.7 entry below; tag/release pending). Previous: 2.6.0 sort-imports fix drafts.
+Current release: **2.8.0 - second wave of Ruff safe-fix drafts** (see v2.8 entry below; tag/release pending). Previous: 2.7.0 safe-fix drafts, 2.6.0 sort-imports fix drafts.
 
 ## Guiding principles
 
@@ -286,7 +286,13 @@ Full UX + structure audit (`docs/ui-redesign.md`), then an additive redesign of 
 - **Workspace parity:** the insights apply affordance accepts `ruff_safe_fix` drafts alongside the existing kinds, through the same single-draft, consent-gated `POST /api/fix` path.
 - Tests in `tests/test_v270_safe_fixes.py` (all four rules generate/apply/verify, unsafe-only exclusion, stale-content no-draft, drift, CRLF, supersession, CLI preview/apply, insights exposure). Version bumped to 2.7.0; tag/release remain maintainer steps.
 
-## Future roadmap (post-2.7)
+### v2.8.0 - second wave of Ruff safe-fix drafts - **delivered in working tree**
+
+- **Allowlist extended after probing:** RET505/RET506 (needless else after return/raise), UP032 (`.format()` to f-string), UP034 (extraneous parentheses), UP039 (needless class parentheses), PIE790 (needless pass), F632 (`is` with literal), UP008 (super with args) are Ruff-classified safe and self-contained under a narrow `--select`, so they join the temp-copy mechanism. Unsafe-only candidates (SIM201/SIM202/C408/C419/E711/E712/B006) stayed out.
+- **RUF100 probed and excluded with evidence:** under `--select RUF100` alone Ruff removes a needed `# noqa: F401` (the suppressed rule is not enabled in that run); a full-context run keeps it. Documented in the allowlist comment and both docs.
+- Tests in `tests/test_v280_safe_fixes.py` (each rule generates without touching the repo, applies byte-exact and verifies; RUF100 gets no draft). Version bumped to 2.8.0; tag/release remain maintainer steps.
+
+## Future roadmap (post-2.8)
 
 Direction from the 2026-12-12 audit: **stop adding surfaces; deepen the daily loop.**
 The engine and evidence model are mature; adoption mechanics were the gap.

@@ -84,11 +84,17 @@ A `fix_draft` is generated only when **all** of these hold:
   per-directory configs are not mirrored, a documented limitation. One
   sort draft per file supersedes that file's unused-import drafts in the
   same fix run (re-run `fix` afterwards for removals).
-- or the rule is one of `F541`, `W605`, `E713`, `E714`: same temp-copy
-  mechanism, restricted to fixes Ruff itself classifies as safe (a plain
-  `--fix` applies them; `--unsafe-fixes` is never passed, so unsafe-only
-  rules such as `RET504`/`SIM105` never draft). One whole-file draft per
-  file supersedes that file's other drafts in the same fix run.
+- or the rule is one of the Ruff-classified safe fixes `F541`, `W605`,
+  `E713`, `E714`, `RET505`, `RET506`, `UP032`, `UP034`, `UP039`, `PIE790`,
+  `F632`, `UP008`: same temp-copy mechanism, restricted to fixes Ruff
+  itself classifies as safe (a plain `--fix` applies them;
+  `--unsafe-fixes` is never passed, so unsafe-only rules such as
+  `RET504`/`SIM105` never draft). `RUF100` is safe in a full Ruff run but
+  is excluded here: drafts run Ruff with only the drafted rule selected,
+  and under that narrow selection every `noqa` looks unused (a needed
+  `# noqa: F401` would be stripped), which a full-context run does not do.
+  One whole-file draft per file supersedes that file's other drafts in
+  the same fix run.
 
 Everything else gets steps and citations but `fix_draft: null` (or a
 suppression-policy draft, see below). That covers multi-line imports,

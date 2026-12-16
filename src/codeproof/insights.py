@@ -223,7 +223,26 @@ def _import_rewrite(
 # Rules whose Ruff fix is classified *safe* by Ruff itself: applied by a
 # plain `ruff check --fix` on a temp copy, never with `--unsafe-fixes`.
 # RET504/SIM105 look similar but are unsafe-only and stay excluded.
-SAFE_RUFF_FIX_RULES = frozenset({"F541", "W605", "E713", "E714"})
+# RUF100 is safe in a full Ruff run but is excluded here: drafts run Ruff
+# with `--select <rule>`, and with only RUF100 selected every noqa looks
+# unused (a needed directive gets stripped), which a full-context run does
+# not do. Verified by probing before allowlisting.
+SAFE_RUFF_FIX_RULES = frozenset(
+    {
+        "F541",
+        "W605",
+        "E713",
+        "E714",
+        "RET505",
+        "RET506",
+        "UP032",
+        "UP034",
+        "UP039",
+        "PIE790",
+        "F632",
+        "UP008",
+    }
+)
 
 
 def _ruff_fix_draft(

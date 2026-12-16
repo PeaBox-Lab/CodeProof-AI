@@ -4,6 +4,20 @@ All notable changes to CodeProof AI are documented here. Versions follow
 the delivery history in [ROADMAP.md](ROADMAP.md); the authoritative
 stability contract is [docs/compatibility.md](docs/compatibility.md).
 
+## 2.8.0
+
+- Second wave of Ruff safe-fix drafts: RET505, RET506, UP032, UP034,
+  UP039, PIE790, F632 and UP008 join the `codeproof fix` allowlist. Same
+  evidence bar as 2.7.0: each rule was probed first, is Ruff-classified
+  safe, and runs through the temp-copy mechanism (`--unsafe-fixes` is
+  never passed) with whole-file SHA-256 drift guards and post-apply
+  verification.
+- RUF100 (unused `noqa`) was probed and deliberately excluded: drafts run
+  Ruff with only the drafted rule selected, and under that narrow
+  selection Ruff strips a needed `# noqa: F401` (verified) where a
+  full-context run keeps it. Documented in `docs/insights.md` and
+  `docs/compatibility.md`.
+
 ## 2.7.0
 
 - Ruff safe-fix drafts: the `codeproof fix` allowlist extends beyond

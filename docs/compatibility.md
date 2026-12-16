@@ -196,7 +196,10 @@ python scripts/check_packaging.py
   input including a dirty tree without `--allow-dirty`. The draft
   allowlist is single-line unused-import removal (plain, aliased, and
   multi-name from-imports with the reported symbol verified), I001
-  import sorting, and the Ruff-classified safe fixes F541/W605/E713/E714:
+  import sorting, and the Ruff-classified safe fixes
+  F541/W605/E713/E714/RET505/RET506/UP032/UP034/UP039/PIE790/F632/UP008
+  (RUF100 is excluded: with only the drafted rule selected, Ruff would
+  strip a needed noqa):
   the transformation is produced by Ruff itself on a
   temp copy (root config mirrored; nested configs are a documented
   limitation; `--unsafe-fixes` is never passed), guarded by whole-file SHA-256 drift checks, and
